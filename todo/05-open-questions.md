@@ -18,6 +18,7 @@
 
 5. **[Resolved] How T3 Code selects models**:
    - T3 Code sends `session/new` without a model, then `session/set_config_option` with `configId: "model"` and/or `configId: "thought_level"` a few milliseconds later, and only for non-default choices. The default appears in the `session/new` result's `configOptions`.
+   - On `session/resume`, Antigravity resets the session to its defaults (Gemini 4 Neon, `high`) and T3 Code re-sends its picks with `set_config_option`. The resume result therefore does not describe the thread's model and must not be recorded.
    - Consequence: the account must be chosen before the model is known. agypool records the real model afterwards and keeps an account routable while either family still has quota. Moving a fresh session to another account after a model switch would need session-id aliasing; deferred.
 
 ## Still Open

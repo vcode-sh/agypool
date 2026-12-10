@@ -66,11 +66,13 @@ See [`todo/04-plan.md`](./todo/04-plan.md) for the full breakdown.
    # Sign in a second account via the official `antigravity acp --login`:
    agypool account add secondary
    ```
-3. Verify the setup:
+3. Verify and optionally install the user systemd service:
    ```bash
-   agypool doctor
+   agypool doctor --fix
    agypool status
+   agypool service install --dry-run   # drop --dry-run to install ~/.config/systemd/user/agypoold.service
    ```
+   Operational CLI helpers: `agypool reload` (live config reload without restart), `agypool account clear-cooldown <id>`, `agypool clear-tos-pause`, `agypool refresh`.
 4. Connect T3 Code:
    - **Settings → Providers → Antigravity → Binary path**: `~/.local/bin/agypool`
    - **Settings → Providers → Antigravity → Environment variables**: add the `ANTIGRAVITY_DATA_DIR=...` line printed by `agypool t3-env` (so T3 Code's **Usage** tab counts 100% of tokens/costs across all accounts)

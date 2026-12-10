@@ -373,6 +373,38 @@ impl SqliteStore {
             .and_then(|v| v.parse::<i64>().ok()))
     }
 
+    pub fn clear_account_cooldown(&self, id: &str) -> Result<bool, StoreError> {
+        let now = Utc::now().timestamp_millis();
+        let changed = self.conn.execute(
+            "UPDATE accounts SET enabled = 1, status = 'active', cooldown_until_ms = NULL, last_error = NULL, updated_at_ms = ?2 WHERE id = ?1",
+            params![id, now],
+        )?;
+        Ok(changed > 0)
+    }
+
+    pub fn load_quota_checked_at(&self) -> Result<HashMap<String, i64>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT account_id, MAX(checked_at_ms) FROM quota_snapshots GROUP BY account_id",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut map = HashMap::new();
+        for row in rows {
+            let (id, ts) = row?;
+            map.insert(id, ts);
+        }
+        Ok(map)
+    }
+
+    pub fn clear_tos_pause(&self) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM router_state WHERE key = 'tos_pause_until_ms'",
+            [],
+        )?;
+        Ok(())
+    }
+
     pub fn set_tos_pause_until_ms(&self, until_ms: i64) -> Result<(), StoreError> {
         self.set_state("tos_pause_until_ms", &until_ms.to_string())
     }

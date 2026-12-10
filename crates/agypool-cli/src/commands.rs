@@ -1,9 +1,9 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 use std::time::Duration;
 
-use agypool_core::config::AppConfig;
+use agypool_core::config::{AppConfig, expand_tilde};
 use agypool_core::ipc::{IpcRequest, IpcResponse};
 use agypool_core::runtime::resolve_antigravity_binary;
 use agypool_daemon::accounts::{
@@ -12,19 +12,37 @@ use agypool_daemon::accounts::{
 };
 use agypool_daemon::ipc::send_ipc_request;
 use agypool_store::SqliteStore;
+use chrono::Utc;
 use tokio::process::Command;
 
-/// `agypool --version` delegates to the official `antigravity --version` so T3 Code
-/// sees the real Antigravity version (e.g. `1.5.28`), falling back to `agypool` version.
+const VERSION_IPC_TIMEOUT: Duration = Duration::from_millis(150);
+
+/// `agypool --version` queries the running daemon's cached official binary version first
+/// (150ms timeout, without auto-starting the daemon), then falls back to spawning the official
+/// `antigravity --version` directly so T3 Code sees the real Antigravity version (e.g. `1.5.28`).
 pub async fn handle_version() -> ExitCode {
-    if let Ok(config) = AppConfig::load_default()
-        && let Some(binary) = resolve_antigravity_binary(&config.runtime.binary_path)
-        && let Ok(output) = Command::new(&binary).arg("--version").output().await
-        && output.status.success()
-    {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        print!("{stdout}");
-        return ExitCode::SUCCESS;
+    if let Ok(config) = AppConfig::load_default() {
+        if let Ok(Ok(IpcResponse::BinaryVersion { version })) = tokio::time::timeout(
+            VERSION_IPC_TIMEOUT,
+            send_ipc_request(&config.ipc_socket_path(), &IpcRequest::GetBinaryVersion),
+        )
+        .await
+        {
+            let trimmed = version.trim();
+            if !trimmed.is_empty() {
+                println!("{trimmed}");
+                return ExitCode::SUCCESS;
+            }
+        }
+
+        if let Some(binary) = resolve_antigravity_binary(&config.runtime.binary_path)
+            && let Ok(output) = Command::new(&binary).arg("--version").output().await
+            && output.status.success()
+        {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            print!("{stdout}");
+            return ExitCode::SUCCESS;
+        }
     }
     println!("agypool {}", env!("CARGO_PKG_VERSION"));
     ExitCode::SUCCESS
@@ -222,7 +240,7 @@ pub fn account_import_t3(
     }
 
     let source_token: PathBuf = if let Some(raw) = explicit_token_path {
-        agypool_core::config::expand_tilde(raw)
+        expand_tilde(raw)
     } else {
         let discovered = discover_t3_antigravity_tokens();
         match discovered.as_slice() {
@@ -354,6 +372,55 @@ pub fn account_set_enabled(config: &AppConfig, id: &str, enabled: bool) -> ExitC
     }
 }
 
+pub async fn account_clear_cooldown(config: &AppConfig, id: &str) -> ExitCode {
+    match send_ipc_request(
+        &config.ipc_socket_path(),
+        &IpcRequest::ClearCooldown {
+            account_id: id.to_string(),
+        },
+    )
+    .await
+    {
+        Ok(IpcResponse::Ok) => {
+            println!("Cleared cooldown for account `{id}`.");
+            return ExitCode::SUCCESS;
+        }
+        Ok(IpcResponse::Error { message }) => {
+            eprintln!("agypool account clear-cooldown: {message}");
+            return ExitCode::FAILURE;
+        }
+        Ok(other) => {
+            eprintln!("agypool account clear-cooldown: unexpected response: {other:?}");
+            return ExitCode::FAILURE;
+        }
+        Err(_) => {
+            // Daemon is not running; fall back to direct SQLite store update.
+        }
+    }
+
+    let store = match SqliteStore::open(&config.state_db_path()) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("agypool account clear-cooldown: failed to open store: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match store.clear_account_cooldown(id) {
+        Ok(true) => {
+            println!("Cleared cooldown for account `{id}` (offline store).");
+            ExitCode::SUCCESS
+        }
+        Ok(false) => {
+            eprintln!("agypool: account `{id}` not found");
+            ExitCode::FAILURE
+        }
+        Err(err) => {
+            eprintln!("agypool account clear-cooldown: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 pub fn account_remove(config: &AppConfig, id: &str, purge: bool) -> ExitCode {
     let store = match SqliteStore::open(&config.state_db_path()) {
         Ok(s) => s,
@@ -388,16 +455,8 @@ pub fn print_t3_env(config: &AppConfig) -> ExitCode {
     };
     let _ = discover_and_sync_accounts(config, &store);
     let accounts = store.list_accounts().unwrap_or_default();
-    let dirs: Vec<String> = accounts
-        .iter()
-        .map(|a| {
-            AccountPaths::new(&config.accounts_dir_path(), &a.id)
-                .antigravity_data_dir()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    println!("ANTIGRAVITY_DATA_DIR={}", dirs.join(","));
+    let data_dir_csv = format_antigravity_data_dir(config, &accounts);
+    println!("ANTIGRAVITY_DATA_DIR={data_dir_csv}");
     ExitCode::SUCCESS
 }
 
@@ -415,46 +474,58 @@ pub async fn status(config: &AppConfig, raw_json: bool) -> ExitCode {
                 );
                 return ExitCode::SUCCESS;
             }
-            if let IpcResponse::Status {
-                binary_path,
-                tos_pause_until_ms,
-                accounts,
-            } = resp
-            {
-                println!(
-                    "Official binary : {}",
-                    binary_path.as_deref().unwrap_or("<not found>")
-                );
-                println!("Routing strategy: {:?}", config.routing.strategy);
-                println!(
-                    "HTTP quota URL  : http://{}{}",
-                    config.http_quota.bind, config.http_quota.path
-                );
-                if let Some(until) = tos_pause_until_ms {
-                    println!("TOS pause until : {until}");
-                }
-                println!("\nAccounts ({}):", accounts.len());
-                for snap in accounts {
+            match resp {
+                IpcResponse::Status {
+                    binary_path,
+                    strategy,
+                    tos_pause_until_ms,
+                    accounts,
+                } => {
+                    let now_ms = Utc::now().timestamp_millis();
                     println!(
-                        "  - {} [{}] enabled={} token={}",
-                        snap.account.id,
-                        snap.account.status.as_str(),
-                        snap.account.enabled,
-                        snap.token_present
+                        "Official binary : {}",
+                        binary_path.as_deref().unwrap_or("<not found>")
                     );
-                    for b in snap.buckets {
-                        let reset = b.resets_at_iso().unwrap_or_else(|| "-".to_string());
-                        println!(
-                            "      {:14} ({:6}): {:5.1}% used  resets={}",
-                            b.id,
-                            b.window_kind,
-                            b.used_percent(),
-                            reset
-                        );
+                    println!("Routing strategy: {strategy}");
+                    println!(
+                        "HTTP quota URL  : http://{}{}",
+                        config.http_quota.bind, config.http_quota.path
+                    );
+                    if let Some(until) = tos_pause_until_ms {
+                        println!("TOS pause until : {until}");
                     }
+                    println!("\nAccounts ({}):", accounts.len());
+                    for snap in accounts {
+                        let freshness = format_quota_freshness(snap.quota_checked_at_ms, now_ms);
+                        println!(
+                            "  - {} [{}] enabled={} token={} ({freshness})",
+                            snap.account.id,
+                            snap.account.status.as_str(),
+                            snap.account.enabled,
+                            snap.token_present,
+                        );
+                        for b in snap.buckets {
+                            let reset = b.resets_at_iso().unwrap_or_else(|| "-".to_string());
+                            println!(
+                                "      {:14} ({:6}): {:5.1}% used  resets={}",
+                                b.id,
+                                b.window_kind,
+                                b.used_percent(),
+                                reset
+                            );
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                IpcResponse::Error { message } => {
+                    eprintln!("agypool status: {message}");
+                    ExitCode::FAILURE
+                }
+                other => {
+                    eprintln!("agypool status: unexpected response: {other:?}");
+                    ExitCode::FAILURE
                 }
             }
-            ExitCode::SUCCESS
         }
         Err(err) => {
             eprintln!("agypool status: {err}");
@@ -478,6 +549,10 @@ pub async fn refresh(config: &AppConfig, account_id: Option<String>) -> ExitCode
             println!("Triggered background quota refresh.");
             ExitCode::SUCCESS
         }
+        Ok(IpcResponse::Error { message }) => {
+            eprintln!("agypool refresh: {message}");
+            ExitCode::FAILURE
+        }
         Ok(other) => {
             eprintln!("agypool refresh: unexpected response: {other:?}");
             ExitCode::FAILURE
@@ -489,7 +564,67 @@ pub async fn refresh(config: &AppConfig, account_id: Option<String>) -> ExitCode
     }
 }
 
-pub async fn doctor(config: &AppConfig) -> ExitCode {
+pub async fn reload(config: &AppConfig) -> ExitCode {
+    match send_ipc_request(&config.ipc_socket_path(), &IpcRequest::ReloadConfig).await {
+        Ok(IpcResponse::Ok) => {
+            println!("Reloaded daemon configuration.");
+            ExitCode::SUCCESS
+        }
+        Ok(IpcResponse::Error { message }) => {
+            eprintln!("agypool reload: {message}");
+            ExitCode::FAILURE
+        }
+        Ok(other) => {
+            eprintln!("agypool reload: unexpected response: {other:?}");
+            ExitCode::FAILURE
+        }
+        Err(err) => {
+            eprintln!("agypool reload: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub async fn clear_tos_pause(config: &AppConfig) -> ExitCode {
+    match send_ipc_request(&config.ipc_socket_path(), &IpcRequest::ClearTosPause).await {
+        Ok(IpcResponse::Ok) => {
+            println!("Cleared pool-wide TOS pause.");
+            return ExitCode::SUCCESS;
+        }
+        Ok(IpcResponse::Error { message }) => {
+            eprintln!("agypool clear-tos-pause: {message}");
+            return ExitCode::FAILURE;
+        }
+        Ok(other) => {
+            eprintln!("agypool clear-tos-pause: unexpected response: {other:?}");
+            return ExitCode::FAILURE;
+        }
+        Err(_) => {
+            // Daemon is not running; fall back to direct SQLite store update.
+        }
+    }
+
+    let store = match SqliteStore::open(&config.state_db_path()) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("agypool clear-tos-pause: failed to open store: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match store.clear_tos_pause() {
+        Ok(()) => {
+            println!("Cleared pool-wide TOS pause (offline store).");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("agypool clear-tos-pause: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+pub async fn doctor(config: &AppConfig, fix: bool) -> ExitCode {
     let mut ok = true;
     println!("agypool {} diagnostics\n", env!("CARGO_PKG_VERSION"));
 
@@ -535,11 +670,40 @@ pub async fn doctor(config: &AppConfig) -> ExitCode {
         }
     }
 
+    let mut data_dir_csv = String::new();
     let store = SqliteStore::open(&config.state_db_path());
     match store {
         Ok(s) => {
             let _ = discover_and_sync_accounts(config, &s);
             let accounts = s.list_accounts().unwrap_or_default();
+            if fix {
+                let mut repaired = 0usize;
+                for acc in &accounts {
+                    let paths = AccountPaths::new(&config.accounts_dir_path(), &acc.id);
+                    if let Err(err) = paths.prepare_dirs(config.runtime.link_user_gemini_config) {
+                        println!(
+                            "[fix]     FAIL: account `{}` prepare_dirs failed: {err}",
+                            acc.id
+                        );
+                        ok = false;
+                        continue;
+                    }
+                    if let Err(err) = paths.sync_usage_token_link() {
+                        println!(
+                            "[fix]     FAIL: account `{}` usage-home token symlink failed: {err}",
+                            acc.id
+                        );
+                        ok = false;
+                        continue;
+                    }
+                    repaired += 1;
+                }
+                println!(
+                    "[fix]     OK: repaired account dirs & usage-home token symlinks for {repaired}/{} account(s)",
+                    accounts.len()
+                );
+            }
+
             let signed_in = accounts
                 .iter()
                 .filter(|a| {
@@ -558,6 +722,7 @@ pub async fn doctor(config: &AppConfig) -> ExitCode {
                     "          Hint: run `agypool account import-t3 primary` or `agypool account add <name>`"
                 );
             }
+            data_dir_csv = format_antigravity_data_dir(config, &accounts);
         }
         Err(err) => {
             println!("[store]   FAIL: {err}");
@@ -565,13 +730,171 @@ pub async fn doctor(config: &AppConfig) -> ExitCode {
         }
     }
 
+    let current_bin = std::env::current_exe().map_or_else(
+        |_| "agypool".to_string(),
+        |p| p.to_string_lossy().into_owned(),
+    );
+    println!("\nT3 Code configuration summary:");
+    println!("  Binary path          : {current_bin}");
+    println!("  ANTIGRAVITY_DATA_DIR : {data_dir_csv}");
     println!(
-        "[t3]      HTTP Quota Source URL: http://{}{}",
+        "  HTTP Quota Source URL: http://{}{}",
         config.http_quota.bind, config.http_quota.path
     );
     if ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+pub fn service_install(dry_run: bool) -> ExitCode {
+    let exe_path = match std::env::current_exe() {
+        Ok(p) => fs::canonicalize(&p).unwrap_or(p),
+        Err(err) => {
+            eprintln!("agypool service install: failed to locate current binary: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let unit_contents = render_systemd_user_unit(&exe_path);
+
+    if dry_run {
+        print!("{unit_contents}");
+        return ExitCode::SUCCESS;
+    }
+
+    let unit_path = systemd_user_unit_path();
+    if let Some(parent) = unit_path.parent()
+        && let Err(err) = fs::create_dir_all(parent)
+    {
+        eprintln!(
+            "agypool service install: failed to create {}: {err}",
+            parent.display()
+        );
+        return ExitCode::FAILURE;
+    }
+    if let Err(err) = fs::write(&unit_path, &unit_contents) {
+        eprintln!(
+            "agypool service install: failed to write {}: {err}",
+            unit_path.display()
+        );
+        return ExitCode::FAILURE;
+    }
+
+    println!("Installed systemd user unit at {}", unit_path.display());
+    println!("Enable and start the daemon (no sudo required):");
+    println!("  systemctl --user daemon-reload && systemctl --user enable --now agypoold.service");
+    ExitCode::SUCCESS
+}
+
+fn format_antigravity_data_dir(
+    config: &AppConfig,
+    accounts: &[agypool_core::account::Account],
+) -> String {
+    accounts
+        .iter()
+        .map(|a| {
+            AccountPaths::new(&config.accounts_dir_path(), &a.id)
+                .antigravity_data_dir()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+#[must_use]
+fn format_quota_freshness(checked_at_ms: Option<i64>, now_ms: i64) -> String {
+    let Some(ts) = checked_at_ms else {
+        return "not polled yet".to_string();
+    };
+    let elapsed_secs = (now_ms - ts).max(0) / 1000;
+    if elapsed_secs < 60 {
+        format!("updated {elapsed_secs}s ago")
+    } else if elapsed_secs < 3600 {
+        let mins = elapsed_secs / 60;
+        let secs = elapsed_secs % 60;
+        if secs == 0 {
+            format!("updated {mins}m ago")
+        } else {
+            format!("updated {mins}m {secs}s ago")
+        }
+    } else {
+        let hours = elapsed_secs / 3600;
+        let mins = (elapsed_secs % 3600) / 60;
+        if mins == 0 {
+            format!("updated {hours}h ago")
+        } else {
+            format!("updated {hours}h {mins}m ago")
+        }
+    }
+}
+
+#[must_use]
+fn systemd_user_unit_path() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| expand_tilde("~/.config"))
+        .join("systemd")
+        .join("user")
+        .join("agypoold.service")
+}
+
+#[must_use]
+fn render_systemd_user_unit(binary_path: &Path) -> String {
+    let raw = binary_path.to_string_lossy();
+    let exec_bin = if raw.chars().any(char::is_whitespace) {
+        format!("\"{}\"", raw.replace('"', "\\\""))
+    } else {
+        raw.into_owned()
+    };
+    format!(
+        "[Unit]\n\
+         Description=agypool Antigravity ACP multi-account pool daemon\n\
+         After=network-online.target\n\
+         Wants=network-online.target\n\
+         \n\
+         [Service]\n\
+         Type=simple\n\
+         ExecStart={exec_bin} daemon\n\
+         Restart=on-failure\n\
+         RestartSec=3\n\
+         \n\
+         [Install]\n\
+         WantedBy=default.target\n"
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{format_quota_freshness, render_systemd_user_unit};
+
+    #[test]
+    fn formats_quota_freshness_human_friendly() {
+        assert_eq!(format_quota_freshness(None, 100_000), "not polled yet");
+        assert_eq!(
+            format_quota_freshness(Some(88_000), 100_000),
+            "updated 12s ago"
+        );
+        assert_eq!(
+            format_quota_freshness(Some(0), 125_000),
+            "updated 2m 5s ago"
+        );
+        assert_eq!(format_quota_freshness(Some(0), 120_000), "updated 2m ago");
+        assert_eq!(
+            format_quota_freshness(Some(0), 3_720_000),
+            "updated 1h 2m ago"
+        );
+    }
+
+    #[test]
+    fn renders_clean_systemd_user_unit() {
+        let unit = render_systemd_user_unit(Path::new("/usr/local/bin/agypool"));
+        assert!(unit.contains("[Unit]"));
+        assert!(unit.contains("ExecStart=/usr/local/bin/agypool daemon"));
+        assert!(unit.contains("Restart=on-failure"));
+        assert!(unit.contains("WantedBy=default.target"));
+        assert!(!unit.contains("sudo"));
     }
 }

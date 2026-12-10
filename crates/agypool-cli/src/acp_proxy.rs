@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agypool_core::acp::{
-    AcpMethodKind, ObservedErrorSignal, classify_error_text, extract_param_model_slug,
-    extract_param_session_id, extract_result_session_id,
+    AcpMethodKind, EnvelopePeek, ObservedErrorSignal, classify_error_text,
+    is_fast_passthrough_notification,
 };
 use agypool_core::config::AppConfig;
 use agypool_core::ipc::{IpcRequest, IpcResponse, ReportedErrorKind};
@@ -17,12 +17,13 @@ use agypool_daemon::ipc::send_ipc_request;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::commands::ensure_daemon_running;
 
+const REPLAY_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
 struct WorkerHandle {
-    account_id: String,
     stdin: ChildStdin,
     _child: Child,
 }
@@ -43,6 +44,15 @@ struct ProxyState {
     pending_server_requests: HashMap<String, String>,
     /// Active `antigravity acp` child workers keyed by `account_id`.
     workers: HashMap<String, WorkerHandle>,
+}
+
+struct ProxyContext<'a> {
+    config: &'a AppConfig,
+    binary: &'a Path,
+    forwarded_args: &'a [String],
+    socket_path: &'a Path,
+    state: &'a Arc<Mutex<ProxyState>>,
+    stdout_tx: &'a mpsc::Sender<String>,
 }
 
 /// Entrypoint for `agypool acp [args...]`.
@@ -98,6 +108,15 @@ pub async fn run_acp(args: &[String]) -> ExitCode {
     });
 
     let state = Arc::new(Mutex::new(ProxyState::default()));
+    let ctx = ProxyContext {
+        config: &config,
+        binary: &binary,
+        forwarded_args: &forwarded_args,
+        socket_path: &socket_path,
+        state: &state,
+        stdout_tx: &stdout_tx,
+    };
+
     let mut stdin_reader = BufReader::new(tokio::io::stdin());
     let mut line = String::new();
 
@@ -118,9 +137,7 @@ pub async fn run_acp(args: &[String]) -> ExitCode {
             continue;
         }
 
-        let frame: Value = if let Ok(v) = serde_json::from_str(trimmed) {
-            v
-        } else {
+        let Ok(peek) = EnvelopePeek::parse(trimmed) else {
             // Non-JSON line on stdin: forward to active worker if present.
             let mut guard = state.lock().await;
             if let Some(acc) = guard.active_account.clone()
@@ -131,18 +148,7 @@ pub async fn run_acp(args: &[String]) -> ExitCode {
             continue;
         };
 
-        if let Err(err) = handle_client_frame(
-            &config,
-            &binary,
-            &forwarded_args,
-            &socket_path,
-            &state,
-            &stdout_tx,
-            frame,
-            trimmed,
-        )
-        .await
-        {
+        if let Err(err) = handle_client_frame(&ctx, &peek, trimmed).await {
             eprintln!("agypool acp: {err}");
         }
     }
@@ -157,23 +163,16 @@ pub async fn run_acp(args: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_lines)]
 async fn handle_client_frame(
-    config: &AppConfig,
-    binary: &Path,
-    forwarded_args: &[String],
-    socket_path: &Path,
-    state: &Arc<Mutex<ProxyState>>,
-    stdout_tx: &mpsc::Sender<String>,
-    frame: Value,
+    ctx: &ProxyContext<'_>,
+    peek: &EnvelopePeek<'_>,
     raw_line: &str,
 ) -> Result<(), String> {
-    let method = frame.get("method").and_then(Value::as_str);
-
     // Case 1: Client response to a server-initiated JSON-RPC request (no `method`, has `id`).
-    if method.is_none() {
-        let id_key = frame.get("id").map(json_id_key);
-        let mut guard = state.lock().await;
+    let Some(kind) = peek.method_kind() else {
+        let id_key = peek.id_key();
+        let mut guard = ctx.state.lock().await;
         let target_acc = id_key
             .as_deref()
             .and_then(|k| guard.pending_server_requests.remove(k))
@@ -184,37 +183,26 @@ async fn handle_client_frame(
             write_line(&mut worker.stdin, raw_line).await?;
         }
         return Ok(());
-    }
-
-    let method_name = method.unwrap_or_default();
-    let kind = AcpMethodKind::classify(method_name);
+    };
 
     match kind {
         AcpMethodKind::Initialize => {
+            let saved_frame: Option<Value> = serde_json::from_str(raw_line).ok();
             let (account_id, gemini_home) =
-                select_account_ipc(socket_path, ModelFamily::Unknown).await?;
-            let mut guard = state.lock().await;
-            guard.saved_initialize = Some(frame);
+                select_account_ipc(ctx.socket_path, ModelFamily::Unknown).await?;
+            ensure_worker_spawned(ctx, &account_id, &gemini_home, false).await?;
+
+            let mut guard = ctx.state.lock().await;
+            guard.saved_initialize = saved_frame;
             guard.active_account = Some(account_id.clone());
-            ensure_worker_spawned(
-                &mut guard,
-                &account_id,
-                &gemini_home,
-                binary,
-                forwarded_args,
-                socket_path,
-                state,
-                stdout_tx,
-                false,
-            )
-            .await?;
             if let Some(worker) = guard.workers.get_mut(&account_id) {
                 write_line(&mut worker.stdin, raw_line).await?;
             }
         }
         AcpMethodKind::Authenticate => {
-            let mut guard = state.lock().await;
-            guard.saved_authenticate = Some(frame);
+            let saved_frame: Option<Value> = serde_json::from_str(raw_line).ok();
+            let mut guard = ctx.state.lock().await;
+            guard.saved_authenticate = saved_frame;
             if let Some(acc) = guard.active_account.clone()
                 && let Some(worker) = guard.workers.get_mut(&acc)
             {
@@ -222,16 +210,18 @@ async fn handle_client_frame(
             }
         }
         AcpMethodKind::SessionNew => {
-            let family = extract_param_model_slug(&frame)
+            let family = peek
+                .param_model_slug()
                 .map_or(ModelFamily::Unknown, ModelFamily::from_model_slug);
+            let req_id = peek.id_key();
 
             // If this process has already served a previous session, ask daemon for a freshly routed account;
             // otherwise reuse the already-routed initial worker to avoid spawning a second process.
             let target = {
-                let guard = state.lock().await;
+                let guard = ctx.state.lock().await;
                 if guard.session_owners.is_empty() && guard.active_account.is_some() {
                     guard.active_account.clone().map(|id| {
-                        let paths = AccountPaths::new(&config.accounts_dir_path(), &id);
+                        let paths = AccountPaths::new(&ctx.config.accounts_dir_path(), &id);
                         (id, paths.gemini_home.to_string_lossy().into_owned())
                     })
                 } else {
@@ -241,24 +231,13 @@ async fn handle_client_frame(
 
             let (account_id, gemini_home) = match target {
                 Some(pair) => pair,
-                None => select_account_ipc(socket_path, family).await?,
+                None => select_account_ipc(ctx.socket_path, family).await?,
             };
 
-            let mut guard = state.lock().await;
-            let needs_replay = !guard.workers.contains_key(&account_id);
-            ensure_worker_spawned(
-                &mut guard,
-                &account_id,
-                &gemini_home,
-                binary,
-                forwarded_args,
-                socket_path,
-                state,
-                stdout_tx,
-                needs_replay,
-            )
-            .await?;
-            if let Some(req_id) = frame.get("id").map(json_id_key) {
+            ensure_worker_spawned(ctx, &account_id, &gemini_home, true).await?;
+
+            let mut guard = ctx.state.lock().await;
+            if let Some(req_id) = req_id {
                 guard
                     .pending_session_creates
                     .insert(req_id, (account_id.clone(), family));
@@ -269,57 +248,60 @@ async fn handle_client_frame(
             }
         }
         AcpMethodKind::SessionResume | AcpMethodKind::SessionLoad | AcpMethodKind::SessionFork => {
-            let session_id = extract_param_session_id(&frame).map(str::to_string);
+            let session_id = peek.param_session_id().map(str::to_string);
+            let req_id = peek.id_key();
             let resolved = match &session_id {
-                Some(sid) => resolve_session_ipc(socket_path, sid).await?,
+                Some(sid) => resolve_session_ipc(ctx.socket_path, sid).await?,
                 None => None,
             };
 
             let (account_id, gemini_home) = if let Some(pair) = resolved {
                 pair
             } else {
-                let guard = state.lock().await;
-                if let Some(acc) = guard.active_account.clone() {
-                    let paths = AccountPaths::new(&config.accounts_dir_path(), &acc);
+                let existing = {
+                    let guard = ctx.state.lock().await;
+                    guard.active_account.clone()
+                };
+                if let Some(acc) = existing {
+                    let paths = AccountPaths::new(&ctx.config.accounts_dir_path(), &acc);
                     (acc, paths.gemini_home.to_string_lossy().into_owned())
                 } else {
-                    drop(guard);
-                    select_account_ipc(socket_path, ModelFamily::Unknown).await?
+                    select_account_ipc(ctx.socket_path, ModelFamily::Unknown).await?
                 }
             };
 
-            let mut guard = state.lock().await;
-            let needs_replay = !guard.workers.contains_key(&account_id);
-            ensure_worker_spawned(
-                &mut guard,
-                &account_id,
-                &gemini_home,
-                binary,
-                forwarded_args,
-                socket_path,
-                state,
-                stdout_tx,
-                needs_replay,
-            )
-            .await?;
+            // Spawns the secondary worker and awaits its replayed `initialize` (and optional `authenticate`)
+            // confirmation BEFORE forwarding `session/resume` / `session/load` / `session/fork`.
+            ensure_worker_spawned(ctx, &account_id, &gemini_home, true).await?;
+
+            let mut guard = ctx.state.lock().await;
+            let prev_account = guard.active_account.clone();
             if let Some(sid) = session_id {
                 guard.session_owners.insert(sid, account_id.clone());
             }
             if kind == AcpMethodKind::SessionFork
-                && let Some(req_id) = frame.get("id").map(json_id_key)
+                && let Some(req_id) = req_id
             {
                 guard
                     .pending_session_creates
                     .insert(req_id, (account_id.clone(), ModelFamily::Unknown));
             }
             guard.active_account = Some(account_id.clone());
+
+            // Evict the initial worker immediately if it owns zero sessions and has no pending work.
+            if let Some(prev) = prev_account
+                && prev != account_id
+            {
+                evict_worker_if_idle(&mut guard, &prev);
+            }
+
             if let Some(worker) = guard.workers.get_mut(&account_id) {
                 write_line(&mut worker.stdin, raw_line).await?;
             }
         }
         AcpMethodKind::PassThrough => {
-            let session_id = extract_param_session_id(&frame);
-            let mut guard = state.lock().await;
+            let session_id = peek.param_session_id();
+            let mut guard = ctx.state.lock().await;
             let target_acc = session_id
                 .and_then(|sid| guard.session_owners.get(sid).cloned())
                 .or_else(|| guard.active_account.clone());
@@ -334,37 +316,43 @@ async fn handle_client_frame(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_lines)]
 async fn ensure_worker_spawned(
-    guard: &mut ProxyState,
+    ctx: &ProxyContext<'_>,
     account_id: &str,
     gemini_home: &str,
-    binary: &Path,
-    forwarded_args: &[String],
-    socket_path: &Path,
-    shared_state: &Arc<Mutex<ProxyState>>,
-    stdout_tx: &mpsc::Sender<String>,
     replay_init: bool,
 ) -> Result<(), String> {
-    if guard.workers.contains_key(account_id) {
-        return Ok(());
-    }
+    let (saved_init, saved_auth) = {
+        let guard = ctx.state.lock().await;
+        if guard.workers.contains_key(account_id) {
+            return Ok(());
+        }
+        if replay_init {
+            (
+                guard.saved_initialize.clone(),
+                guard.saved_authenticate.clone(),
+            )
+        } else {
+            (None, None)
+        }
+    };
 
     let paths = AccountPaths {
         root: PathBuf::from(gemini_home)
             .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
+            .unwrap_or_else(|| Path::new("."))
             .to_path_buf(),
         gemini_home: PathBuf::from(gemini_home),
         usage_home: PathBuf::from(gemini_home)
             .parent()
-            .unwrap_or_else(|| std::path::Path::new("."))
+            .unwrap_or_else(|| Path::new("."))
             .join("usage-home"),
     };
 
-    let mut cmd = Command::new(binary);
+    let mut cmd = Command::new(ctx.binary);
     cmd.arg("acp")
-        .args(forwarded_args)
+        .args(ctx.forwarded_args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -392,30 +380,35 @@ async fn ensure_worker_spawned(
         .take()
         .ok_or_else(|| "child stderr unavailable".to_string())?;
 
-    // If this is a secondary worker spawned lazily (e.g. for `session/resume` on another account),
-    // replay the saved `initialize` (and optional `authenticate`) internally before forwarding the session request.
-    let mut suppressed_ids: Vec<String> = Vec::new();
+    let mut replay_waiters: HashMap<String, oneshot::Sender<Result<(), String>>> = HashMap::new();
+    let mut init_step: Option<(String, oneshot::Receiver<Result<(), String>>)> = None;
+    let mut auth_step: Option<(String, oneshot::Receiver<Result<(), String>>)> = None;
+
     if replay_init {
-        if let Some(mut init_frame) = guard.saved_initialize.clone() {
+        if let Some(mut init_frame) = saved_init {
             let synthetic_id = format!("__agypool_init_{account_id}");
             init_frame["id"] = json!(synthetic_id);
-            suppressed_ids.push(json_id_key(&init_frame["id"]));
+            let id_key = init_frame["id"].to_string();
             let encoded = serde_json::to_string(&init_frame).map_err(|e| e.to_string())?;
-            write_line(&mut child_stdin, &encoded).await?;
+            let (tx, rx) = oneshot::channel();
+            replay_waiters.insert(id_key, tx);
+            init_step = Some((encoded, rx));
         }
-        if let Some(mut auth_frame) = guard.saved_authenticate.clone() {
+        if let Some(mut auth_frame) = saved_auth {
             let synthetic_id = format!("__agypool_auth_{account_id}");
             auth_frame["id"] = json!(synthetic_id);
-            suppressed_ids.push(json_id_key(&auth_frame["id"]));
+            let id_key = auth_frame["id"].to_string();
             let encoded = serde_json::to_string(&auth_frame).map_err(|e| e.to_string())?;
-            write_line(&mut child_stdin, &encoded).await?;
+            let (tx, rx) = oneshot::channel();
+            replay_waiters.insert(id_key, tx);
+            auth_step = Some((encoded, rx));
         }
     }
 
     let acc_out = account_id.to_string();
-    let st_out = Arc::clone(shared_state);
-    let tx_out = stdout_tx.clone();
-    let sock_out = socket_path.to_path_buf();
+    let st_out = Arc::clone(ctx.state);
+    let tx_out = ctx.stdout_tx.clone();
+    let sock_out = ctx.socket_path.to_path_buf();
     tokio::spawn(async move {
         let mut reader = BufReader::new(child_stdout);
         let mut line = String::new();
@@ -423,61 +416,39 @@ async fn ensure_worker_spawned(
             if n == 0 {
                 break;
             }
-            let trimmed = line.trim().to_string();
-            line.clear();
-            if trimmed.is_empty() {
+            while line.ends_with('\r') || line.ends_with('\n') {
+                line.pop();
+            }
+            if line.trim().is_empty() {
+                line.clear();
                 continue;
             }
-            if let Ok(frame) = serde_json::from_str::<Value>(&trimmed) {
-                // Suppress responses to internally replayed initialize/authenticate frames.
-                if frame.get("method").is_none()
-                    && let Some(id_key) = frame.get("id").map(json_id_key)
-                {
-                    if suppressed_ids.iter().any(|s| s == &id_key) {
-                        continue;
-                    }
-                    let maybe_create = {
-                        let mut s = st_out.lock().await;
-                        s.pending_session_creates.remove(&id_key)
-                    };
-                    if let Some((owner_acc, family)) = maybe_create
-                        && let Some(sid) = extract_result_session_id(&frame)
-                    {
-                        {
-                            let mut s = st_out.lock().await;
-                            s.session_owners.insert(sid.to_string(), owner_acc.clone());
-                        }
-                        let sock = sock_out.clone();
-                        let sid_owned = sid.to_string();
-                        tokio::spawn(async move {
-                            let _ = send_ipc_request(
-                                &sock,
-                                &IpcRequest::BindSession {
-                                    session_id: sid_owned,
-                                    account_id: owner_acc,
-                                    model_family: family,
-                                },
-                            )
-                            .await;
-                        });
-                    }
-                }
 
-                // Track server-initiated JSON-RPC requests (`method` + `id`) so client replies route back.
-                if frame.get("method").is_some()
-                    && let Some(id_key) = frame.get("id").map(json_id_key)
-                {
-                    let mut s = st_out.lock().await;
-                    s.pending_server_requests.insert(id_key, acc_out.clone());
+            // Fast path: 99% of streaming `session/update` chunks carry no `"id"` or `"error"`
+            // and bypass JSON parsing completely.
+            if is_fast_passthrough_notification(&line) {
+                let outgoing = std::mem::take(&mut line);
+                if tx_out.send(outgoing).await.is_err() {
+                    break;
                 }
-
-                // Passive error observation on JSON-RPC error responses.
-                if let Some(err_obj) = frame.get("error") {
-                    let err_text = err_obj.to_string();
-                    report_observed_signal(&sock_out, &acc_out, &err_text);
-                }
+                continue;
             }
-            if tx_out.send(trimmed).await.is_err() {
+
+            let suppress = inspect_child_stdout_frame(
+                line.trim(),
+                &acc_out,
+                &sock_out,
+                &st_out,
+                &mut replay_waiters,
+            )
+            .await;
+            if suppress {
+                line.clear();
+                continue;
+            }
+
+            let outgoing = std::mem::take(&mut line);
+            if tx_out.send(outgoing).await.is_err() {
                 break;
             }
         }
@@ -485,7 +456,7 @@ async fn ensure_worker_spawned(
 
     // Forward child stderr transparently to our stderr while passively watching for quota/TOS banners.
     let acc_err = account_id.to_string();
-    let sock_err = socket_path.to_path_buf();
+    let sock_err = ctx.socket_path.to_path_buf();
     tokio::spawn(async move {
         let mut reader = BufReader::new(child_stderr);
         let mut line = String::new();
@@ -500,16 +471,142 @@ async fn ensure_worker_spawned(
         }
     });
 
+    // Replay saved `initialize` (and optional `authenticate`) and await confirmation WITHOUT
+    // holding `ProxyState`'s mutex, so the worker is guaranteed initialized before any session RPC.
+    if let Some((encoded, rx)) = init_step {
+        write_line(&mut child_stdin, &encoded).await?;
+        await_replay_ack(account_id, "initialize", rx).await?;
+    }
+    if let Some((encoded, rx)) = auth_step {
+        write_line(&mut child_stdin, &encoded).await?;
+        await_replay_ack(account_id, "authenticate", rx).await?;
+    }
+
+    let mut guard = ctx.state.lock().await;
     guard.workers.insert(
         account_id.to_string(),
         WorkerHandle {
-            account_id: account_id.to_string(),
             stdin: child_stdin,
             _child: child,
         },
     );
-    let _ = &guard.workers[account_id].account_id;
     Ok(())
+}
+
+async fn inspect_child_stdout_frame(
+    trimmed: &str,
+    account_id: &str,
+    socket_path: &Path,
+    state: &Arc<Mutex<ProxyState>>,
+    replay_waiters: &mut HashMap<String, oneshot::Sender<Result<(), String>>>,
+) -> bool {
+    let Ok(peek) = EnvelopePeek::parse(trimmed) else {
+        return false;
+    };
+
+    // 1. Response frame (no `method`, has `id`).
+    if peek.method.is_none()
+        && let Some(id_key) = peek.id_key()
+    {
+        if let Some(tx) = replay_waiters.remove(&id_key) {
+            if let Some(err_raw) = peek.error {
+                let err_text = err_raw.get();
+                report_observed_signal(socket_path, account_id, err_text);
+                let _ = tx.send(Err(err_text.to_string()));
+            } else {
+                let _ = tx.send(Ok(()));
+            }
+            return true;
+        }
+
+        let maybe_create = {
+            let mut guard = state.lock().await;
+            guard.pending_session_creates.remove(&id_key)
+        };
+        if let Some((owner_acc, family)) = maybe_create
+            && let Some(sid) = peek.result_session_id()
+        {
+            let sid_owned = sid.to_string();
+            {
+                let mut guard = state.lock().await;
+                guard
+                    .session_owners
+                    .insert(sid_owned.clone(), owner_acc.clone());
+            }
+            let sock = socket_path.to_path_buf();
+            tokio::spawn(async move {
+                let _ = send_ipc_request(
+                    &sock,
+                    &IpcRequest::BindSession {
+                        session_id: sid_owned,
+                        account_id: owner_acc,
+                        model_family: family,
+                    },
+                )
+                .await;
+            });
+        }
+    }
+
+    // 2. Track server-initiated JSON-RPC requests (`method` + `id`) so client replies route back.
+    if peek.method.is_some()
+        && let Some(id_key) = peek.id_key()
+    {
+        let mut guard = state.lock().await;
+        guard
+            .pending_server_requests
+            .insert(id_key, account_id.to_string());
+    }
+
+    // 3. Passive error observation on JSON-RPC error responses.
+    if let Some(err_raw) = peek.error {
+        report_observed_signal(socket_path, account_id, err_raw.get());
+    }
+
+    false
+}
+
+async fn await_replay_ack(
+    account_id: &str,
+    phase: &str,
+    rx: oneshot::Receiver<Result<(), String>>,
+) -> Result<(), String> {
+    match tokio::time::timeout(REPLAY_HANDSHAKE_TIMEOUT, rx).await {
+        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Err(err))) => Err(format!(
+            "replayed `{phase}` for `{account_id}` failed: {err}"
+        )),
+        Ok(Err(_)) => Err(format!(
+            "worker `{account_id}` exited before answering replayed `{phase}`"
+        )),
+        Err(_) => Err(format!(
+            "timed out after {}s waiting for replayed `{phase}` from `{account_id}`",
+            REPLAY_HANDSHAKE_TIMEOUT.as_secs()
+        )),
+    }
+}
+
+fn is_worker_idle(state: &ProxyState, account_id: &str) -> bool {
+    !state
+        .session_owners
+        .values()
+        .any(|owner| owner == account_id)
+        && !state
+            .pending_session_creates
+            .values()
+            .any(|(owner, _)| owner == account_id)
+        && !state
+            .pending_server_requests
+            .values()
+            .any(|owner| owner == account_id)
+}
+
+fn evict_worker_if_idle(state: &mut ProxyState, account_id: &str) -> bool {
+    if is_worker_idle(state, account_id) {
+        state.workers.remove(account_id).is_some()
+    } else {
+        false
+    }
 }
 
 fn report_observed_signal(socket_path: &Path, account_id: &str, text: &str) {
@@ -603,10 +700,6 @@ async fn write_line(stdin: &mut ChildStdin, line: &str) -> Result<(), String> {
         .map_err(|e| format!("failed to flush child stdin: {e}"))
 }
 
-fn json_id_key(id: &Value) -> String {
-    id.to_string()
-}
-
 async fn passthrough_acp(binary: &Path, args: &[String]) -> ExitCode {
     let status = Command::new(binary)
         .arg("acp")
@@ -625,5 +718,36 @@ async fn passthrough_acp(binary: &Path, args: &[String]) -> ExitCode {
             );
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use agypool_core::quota::ModelFamily;
+
+    use super::{ProxyState, is_worker_idle};
+
+    #[test]
+    fn worker_idle_checks_sessions_and_pending_requests() {
+        let mut state = ProxyState::default();
+        assert!(is_worker_idle(&state, "acc1"));
+
+        state
+            .session_owners
+            .insert("sess-1".to_string(), "acc2".to_string());
+        assert!(is_worker_idle(&state, "acc1"));
+        assert!(!is_worker_idle(&state, "acc2"));
+
+        state
+            .pending_session_creates
+            .insert("1".to_string(), ("acc1".to_string(), ModelFamily::Gemini));
+        assert!(!is_worker_idle(&state, "acc1"));
+        state.pending_session_creates.clear();
+        assert!(is_worker_idle(&state, "acc1"));
+
+        state
+            .pending_server_requests
+            .insert("srv-1".to_string(), "acc1".to_string());
+        assert!(!is_worker_idle(&state, "acc1"));
     }
 }

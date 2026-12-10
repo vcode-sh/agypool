@@ -39,6 +39,16 @@ pub enum IpcRequest {
         #[serde(default)]
         account_id: Option<String>,
     },
+    /// Reload `config.toml` live without restarting the daemon or dropping active sessions.
+    ReloadConfig,
+    /// Clear a transient cooldown and restore `active` status for a specific account.
+    ClearCooldown {
+        account_id: String,
+    },
+    /// Clear the pool-wide `tos_pause_until` breaker.
+    ClearTosPause,
+    /// Return cached official `antigravity --version` string (invalidated by binary path/mtime/size).
+    GetBinaryVersion,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +65,8 @@ pub struct AccountStatusSnapshot {
     pub gemini_home: String,
     pub usage_home: String,
     pub token_present: bool,
+    #[serde(default)]
+    pub quota_checked_at_ms: Option<i64>,
     pub buckets: Vec<QuotaBucket>,
 }
 
@@ -63,6 +75,9 @@ pub struct AccountStatusSnapshot {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum IpcResponse {
     Pong {
+        version: String,
+    },
+    BinaryVersion {
         version: String,
     },
     Selected {
@@ -81,6 +96,7 @@ pub enum IpcResponse {
     },
     Status {
         binary_path: Option<String>,
+        strategy: String,
         tos_pause_until_ms: Option<i64>,
         accounts: Vec<AccountStatusSnapshot>,
     },

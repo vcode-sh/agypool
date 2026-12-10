@@ -12,11 +12,12 @@ use tracing::info;
 use crate::{DaemonError, DaemonState};
 
 pub async fn serve_http_quota(state: Arc<DaemonState>) -> Result<(), DaemonError> {
-    let bind_addr = state.config.http_quota.bind.clone();
-    let quota_path = if state.config.http_quota.path.starts_with('/') {
-        state.config.http_quota.path.clone()
+    let config = state.config_snapshot();
+    let bind_addr = config.http_quota.bind.clone();
+    let quota_path = if config.http_quota.path.starts_with('/') {
+        config.http_quota.path.clone()
     } else {
-        format!("/{}", state.config.http_quota.path)
+        format!("/{}", config.http_quota.path)
     };
 
     let app = Router::new()
@@ -42,10 +43,13 @@ async fn status_handler(
     State(state): State<Arc<DaemonState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    if !authorized(&state.config.http_quota.bearer_token, &headers) {
+    let config = state.config_snapshot();
+    if !authorized(&config.http_quota.bearer_token, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let status = state.handle_ipc(agypool_core::ipc::IpcRequest::Status);
+    let status = state
+        .handle_ipc(agypool_core::ipc::IpcRequest::Status)
+        .await;
     Json(status).into_response()
 }
 
@@ -53,7 +57,8 @@ async fn t3_quota_handler(
     State(state): State<Arc<DaemonState>>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    if !authorized(&state.config.http_quota.bearer_token, &headers) {
+    let config = state.config_snapshot();
+    if !authorized(&config.http_quota.bearer_token, &headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     Json(state.build_t3_http_quota()).into_response()

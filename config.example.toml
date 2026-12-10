@@ -22,10 +22,11 @@ link_user_gemini_config = true
 
 [routing]
 # Account selection strategy for new ACP sessions (`session/new`):
-#   - "round-robin"         : distribute new threads evenly across healthy accounts (great for parallel work)
-#   - "soonest-reset-first" : prefer the eligible account whose active quota window resets earliest
-#   - "most-remaining"      : prefer the account with the highest remaining quota fraction for the model family
-#   - "fill-first"          : use accounts in configured priority order until exhausted
+#   - "round-robin"          : distribute new threads evenly across healthy accounts (great for parallel work)
+#   - "weighted-round-robin" : distribute proportionally to each account's `weight` (e.g. Ultra=3, Pro=1)
+#   - "soonest-reset-first"  : prefer the eligible account whose active quota window resets earliest
+#   - "most-remaining"       : prefer the account with the highest remaining quota fraction for the model family
+#   - "fill-first"           : use accounts in configured priority order until exhausted
 strategy = "round-robin"
 
 # Respect separate Antigravity quota pools ("gemini" vs "3p" Claude/GPT) when checking eligibility.

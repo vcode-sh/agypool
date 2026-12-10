@@ -1,4 +1,6 @@
+use serde::Deserialize;
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 /// High-level ACP JSON-RPC lifecycle method classification.
 ///
@@ -28,6 +30,96 @@ impl AcpMethodKind {
             _ => Self::PassThrough,
         }
     }
+}
+
+/// Zero-copy borrowed peek of top-level JSON-RPC 2.0 envelope fields.
+///
+/// Avoids allocating full `serde_json::Value` DOM trees for high-volume
+/// streaming chunks (`session/update`) and multi-megabyte base64 attachments.
+#[derive(Debug, Deserialize)]
+pub struct EnvelopePeek<'a> {
+    #[serde(borrow)]
+    pub id: Option<&'a RawValue>,
+    #[serde(borrow)]
+    pub method: Option<&'a str>,
+    #[serde(borrow)]
+    pub params: Option<&'a RawValue>,
+    #[serde(borrow)]
+    pub result: Option<&'a RawValue>,
+    #[serde(borrow)]
+    pub error: Option<&'a RawValue>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ParamsSessionPeek<'a> {
+    #[serde(rename = "sessionId")]
+    session_id: Option<&'a str>,
+    #[serde(rename = "sourceSessionId")]
+    source_session_id: Option<&'a str>,
+    model: Option<&'a str>,
+    #[serde(rename = "modelId")]
+    model_id: Option<&'a str>,
+    #[serde(rename = "_meta")]
+    meta: Option<MetaModelPeek<'a>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MetaModelPeek<'a> {
+    model: Option<&'a str>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResultSessionPeek<'a> {
+    #[serde(rename = "sessionId")]
+    session_id: Option<&'a str>,
+}
+
+impl<'a> EnvelopePeek<'a> {
+    /// Parses only the top-level JSON-RPC envelope fields without materializing nested payloads.
+    pub fn parse(raw: &'a str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(raw)
+    }
+
+    #[must_use]
+    pub fn id_key(&self) -> Option<String> {
+        self.id.map(|raw| raw.get().trim().to_string())
+    }
+
+    #[must_use]
+    pub fn method_kind(&self) -> Option<AcpMethodKind> {
+        self.method.map(AcpMethodKind::classify)
+    }
+
+    #[must_use]
+    pub fn param_session_id(&self) -> Option<&'a str> {
+        let raw = self.params?.get();
+        let peek: ParamsSessionPeek<'a> = serde_json::from_str(raw).ok()?;
+        peek.session_id.or(peek.source_session_id)
+    }
+
+    #[must_use]
+    pub fn param_model_slug(&self) -> Option<&'a str> {
+        let raw = self.params?.get();
+        let peek: ParamsSessionPeek<'a> = serde_json::from_str(raw).ok()?;
+        peek.model
+            .or(peek.model_id)
+            .or_else(|| peek.meta.and_then(|m| m.model))
+    }
+
+    #[must_use]
+    pub fn result_session_id(&self) -> Option<&'a str> {
+        let raw = self.result?.get();
+        let peek: ResultSessionPeek<'a> = serde_json::from_str(raw).ok()?;
+        peek.session_id
+    }
+}
+
+/// Fast byte pre-check: returns `true` when an upstream stdout line is a plain
+/// `session/update` notification that carries no `"error"` or server-initiated `"id"`,
+/// allowing zero-parse pass-through at wire speed.
+#[must_use]
+pub fn is_fast_passthrough_notification(raw: &str) -> bool {
+    raw.contains("\"session/update\"") && !raw.contains("\"error\"") && !raw.contains("\"id\"")
 }
 
 /// Upstream error signal passively observed on ACP JSON-RPC or stderr frames.
@@ -64,6 +156,7 @@ pub fn extract_param_model_slug(frame: &Value) -> Option<&str> {
     params
         .get("model")
         .or_else(|| params.get("modelId"))
+        .or_else(|| params.get("_meta").and_then(|m| m.get("model")))
         .and_then(Value::as_str)
 }
 
@@ -106,8 +199,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        AcpMethodKind, ObservedErrorSignal, classify_error_text, extract_param_session_id,
-        extract_result_session_id,
+        AcpMethodKind, EnvelopePeek, ObservedErrorSignal, classify_error_text,
+        extract_param_session_id, extract_result_session_id, is_fast_passthrough_notification,
     };
 
     #[test]
@@ -145,6 +238,24 @@ mod tests {
 
         let resp = json!({"jsonrpc": "2.0", "id": 1, "result": {"sessionId": "s-99"}});
         assert_eq!(extract_result_session_id(&resp), Some("s-99"));
+    }
+
+    #[test]
+    fn zero_copy_envelope_peek_extracts_fields_without_full_dom() {
+        let req = r#"{"jsonrpc":"2.0","id":7,"method":"session/new","params":{"_meta":{"model":"gemini-4-neon"},"hugeBlob":"AAAA"}}"#;
+        let peek = EnvelopePeek::parse(req).expect("peek req");
+        assert_eq!(peek.id_key().as_deref(), Some("7"));
+        assert_eq!(peek.method_kind(), Some(AcpMethodKind::SessionNew));
+        assert_eq!(peek.param_model_slug(), Some("gemini-4-neon"));
+
+        let resp = r#"{"jsonrpc":"2.0","id":"req-1","result":{"sessionId":"sess-77"}}"#;
+        let peek_resp = EnvelopePeek::parse(resp).expect("peek resp");
+        assert_eq!(peek_resp.id_key().as_deref(), Some("\"req-1\""));
+        assert_eq!(peek_resp.result_session_id(), Some("sess-77"));
+
+        let notif = r#"{"jsonrpc":"2.0","method":"session/update","params":{"delta":"hello"}}"#;
+        assert!(is_fast_passthrough_notification(notif));
+        assert!(!is_fast_passthrough_notification(resp));
     }
 
     #[test]

@@ -16,8 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Official `antigravity` binary auto-discovery (explicit path → T3 Code `active.json` → `PATH` with cycle guard) and Linux CA bundle resolution.
   - Isolated per-account `GEMINI_HOME` + `SSH_CONNECTION` + `AGY_ACP_FORCE_FILE_STORAGE=1` setup with symlinked `~/.gemini` skills/rules/MCP config and synced `usage-home` token links.
   - SQLite WAL persistence for accounts, ACP `session_id -> account_id` affinity, quota snapshots, cooldowns, and pool-wide TOS pause windows.
-  - Multi-account routing engine (`round-robin`, `soonest-reset-first`, `most-remaining`, `fill-first`) with `gemini` vs `3p` model-family awareness.
-  - Resident daemon (`agypool daemon`) with Unix socket IPC, background `antigravity usage --json` poller, and T3 Code native HTTP Quota Source (`GET /t3/usage-limits`, `version: 1`).
-  - Transparent ACP JSON-RPC stdio multiplexer (`agypool acp`) with session-affinity routing, lazy worker `initialize` replay, passive quota/TOS error observation, and CLI commands (`account add/import-t3/list/enable/disable/remove`, `t3-env`, `status`, `refresh`, `doctor`).
+  - Multi-account routing engine (`round-robin`, `weighted-round-robin`, `soonest-reset-first`, `most-remaining`, `fill-first`) with `gemini` vs `3p` model-family awareness.
+  - Resident daemon (`agypool daemon`) with Unix socket IPC, bounded concurrent `antigravity usage --json` poller (`JoinSet`, concurrency 4), cached binary `--version` lookup (~1.9 ms warm), live `reload` without restart, and T3 Code native HTTP Quota Source (`GET /t3/usage-limits`, `version: 1`).
+  - Transparent zero-copy ACP JSON-RPC stdio multiplexer (`agypool acp`) using `serde_json::value::RawValue` envelope peeking, deterministic `oneshot` `initialize` replay handshake, idle initial worker eviction, passive quota/TOS error observation, and CLI commands (`account add/import-t3/list/enable/disable/remove/clear-cooldown`, `clear-tos-pause`, `reload`, `service install`, `t3-env`, `status`, `refresh`, `doctor --fix`).
+  - Optimized `[profile.release]` (`lto = "thin"`, `codegen-units = 1`, `strip = "symbols"`).
 - Real end-to-end ACP multiplexer + daemon + HTTP Quota Source integration test suite (`crates/agypool-cli/tests/acp_e2e.rs`).
 - Documented `config.example.toml` and technical planning docs under `todo/`.

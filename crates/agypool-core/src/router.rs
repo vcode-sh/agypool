@@ -48,6 +48,27 @@ pub fn select_account(
                 next_rr_cursor: next_cursor,
             })
         }
+        RoutingStrategy::WeightedRoundRobin => {
+            let total_weight: usize = eligible
+                .iter()
+                .map(|(_, c)| usize::try_from(c.account.weight.max(1)).unwrap_or(1))
+                .sum();
+            let slot = rr_cursor % total_weight.max(1);
+            let mut acc_weight = 0_usize;
+            let mut chosen = eligible[0];
+            for entry in &eligible {
+                let w = usize::try_from(entry.1.account.weight.max(1)).unwrap_or(1);
+                if slot < acc_weight + w {
+                    chosen = *entry;
+                    break;
+                }
+                acc_weight += w;
+            }
+            Some(Selection {
+                account_id: chosen.1.account.id.clone(),
+                next_rr_cursor: rr_cursor.wrapping_add(1),
+            })
+        }
         RoutingStrategy::FillFirst => {
             let pick = eligible
                 .iter()
@@ -265,5 +286,40 @@ mod tests {
         )
         .expect("selection");
         assert_eq!(picked.account_id, "acc2");
+    }
+
+    #[test]
+    fn weighted_round_robin_respects_account_weights() {
+        let mut a1 = make_account("ultra", 10);
+        a1.weight = 3;
+        let mut a2 = make_account("pro", 20);
+        a2.weight = 1;
+        let candidates = [
+            Candidate {
+                account: &a1,
+                buckets: &[],
+            },
+            Candidate {
+                account: &a2,
+                buckets: &[],
+            },
+        ];
+
+        let mut cursor = 0;
+        let mut picks = Vec::new();
+        for _ in 0..4 {
+            let sel = select_account(
+                &candidates,
+                RoutingStrategy::WeightedRoundRobin,
+                ModelFamily::Gemini,
+                true,
+                cursor,
+                1000,
+            )
+            .expect("weighted pick");
+            cursor = sel.next_rr_cursor;
+            picks.push(sel.account_id);
+        }
+        assert_eq!(picks, vec!["ultra", "ultra", "ultra", "pro"]);
     }
 }

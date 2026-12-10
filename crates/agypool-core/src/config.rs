@@ -26,6 +26,7 @@ pub enum ConfigError {
 pub enum RoutingStrategy {
     #[default]
     RoundRobin,
+    WeightedRoundRobin,
     SoonestResetFirst,
     MostRemaining,
     FillFirst,

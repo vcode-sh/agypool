@@ -14,7 +14,7 @@ use crate::{DaemonError, DaemonState};
 pub async fn serve_unix_socket(state: Arc<DaemonState>) -> Result<(), DaemonError> {
     use std::os::unix::fs::PermissionsExt;
 
-    let socket_path = state.config.ipc_socket_path();
+    let socket_path = state.config_snapshot().ipc_socket_path();
     if let Some(parent) = socket_path.parent() {
         fs::create_dir_all(parent)?;
         let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
@@ -66,7 +66,7 @@ async fn handle_connection(state: Arc<DaemonState>, stream: UnixStream) {
             break;
         }
         let response = match serde_json::from_str::<IpcRequest>(line.trim()) {
-            Ok(req) => state.handle_ipc(req),
+            Ok(req) => state.handle_ipc(req).await,
             Err(err) => IpcResponse::Error {
                 message: format!("invalid IPC request JSON: {err}"),
             },

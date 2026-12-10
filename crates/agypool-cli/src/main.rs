@@ -30,7 +30,11 @@ enum Command {
     /// Print `ANTIGRAVITY_DATA_DIR` for T3 Code Usage (cost/tokens) history
     T3Env,
     /// Run diagnostic checks for runtime, isolation, daemon, and T3 Code integration
-    Doctor,
+    Doctor {
+        /// Repair account directories and usage-home token symlinks for all registered accounts
+        #[arg(long)]
+        fix: bool,
+    },
     /// Print daemon and pool status (accounts, cooldowns, quotas)
     Status {
         /// Output raw JSON
@@ -41,6 +45,15 @@ enum Command {
     Refresh {
         /// Optional single account ID to refresh
         account: Option<String>,
+    },
+    /// Reload `config.toml` in the running daemon without dropping active sessions
+    Reload,
+    /// Clear the pool-wide TOS pause circuit breaker
+    ClearTosPause,
+    /// Manage background user service integration (systemd user unit)
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
     },
 }
 
@@ -77,11 +90,23 @@ enum AccountAction {
     Enable { id: String },
     /// Disable an account without deleting its login or history
     Disable { id: String },
+    /// Clear transient cooldown and restore active status for an account
+    ClearCooldown { id: String },
     /// Remove an account from SQLite (pass --purge to also delete its directory)
     Remove {
         id: String,
         #[arg(long)]
         purge: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ServiceAction {
+    /// Render or install the user-level systemd service unit (`~/.config/systemd/user/agypoold.service`)
+    Install {
+        /// Print the generated unit file to stdout without writing to disk
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -138,12 +163,20 @@ async fn main() -> ExitCode {
             AccountAction::List => commands::account_list(&config),
             AccountAction::Enable { id } => commands::account_set_enabled(&config, &id, true),
             AccountAction::Disable { id } => commands::account_set_enabled(&config, &id, false),
+            AccountAction::ClearCooldown { id } => {
+                commands::account_clear_cooldown(&config, &id).await
+            }
             AccountAction::Remove { id, purge } => commands::account_remove(&config, &id, purge),
         },
         Command::T3Env => commands::print_t3_env(&config),
-        Command::Doctor => commands::doctor(&config).await,
+        Command::Doctor { fix } => commands::doctor(&config, fix).await,
         Command::Status { json } => commands::status(&config, json).await,
         Command::Refresh { account } => commands::refresh(&config, account).await,
+        Command::Reload => commands::reload(&config).await,
+        Command::ClearTosPause => commands::clear_tos_pause(&config).await,
+        Command::Service { action } => match action {
+            ServiceAction::Install { dry_run } => commands::service_install(dry_run),
+        },
     }
 }
 

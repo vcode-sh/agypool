@@ -8,7 +8,8 @@ use std::process::{Child as StdChild, Command as StdCommand, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use agypool_core::ipc::{IpcRequest, IpcResponse};
+use agypool_core::account::AccountStatus;
+use agypool_core::ipc::{IpcRequest, IpcResponse, ReportedErrorKind};
 use agypool_core::quota::{T3HttpQuotaResponse, parse_antigravity_usage_json};
 use agypool_daemon::accounts::AccountPaths;
 use agypool_daemon::ipc::send_ipc_request;
@@ -76,31 +77,66 @@ case "${1:-}" in
       */acc1/*|*/acc1) acct="acc1" ;;
       */acc2/*|*/acc2) acct="acc2" ;;
     esac
+    init_flag="${GEMINI_HOME:-/tmp}/mock-init-$$"
+    rm -f "$init_flag"
+    trap 'rm -f "$init_flag"' EXIT
     seq=0
     while IFS= read -r line; do
       [ -n "$line" ] || continue
-      id=$(extract_id "$line")
-      case "$line" in
+      prefix=$(printf '%.512s' "$line")
+      id=$(extract_id "$prefix")
+      case "$prefix" in
         *'"method":"initialize"'*)
-          printf '{"jsonrpc":"2.0","id":%s,"result":{"agentInfo":{"name":"mock-agy","version":"1.5.28"},"account":"%s"}}\n' "$id" "$acct"
+          if [ "$acct" = "acc2" ]; then
+            (
+              sleep 0.15
+              : > "$init_flag"
+              printf '{"jsonrpc":"2.0","id":%s,"result":{"agentInfo":{"name":"mock-agy","version":"1.5.28"},"account":"%s"}}\n' "$id" "$acct"
+            ) &
+          else
+            : > "$init_flag"
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"agentInfo":{"name":"mock-agy","version":"1.5.28"},"account":"%s"}}\n' "$id" "$acct"
+          fi
           ;;
         *'"method":"session/new"'*)
+          if [ ! -f "$init_flag" ]; then
+            printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32002,"message":"initialize not completed yet"}}\n' "$id"
+            continue
+          fi
           seq=$((seq + 1))
           printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"sess-%s-%d","account":"%s"}}\n' "$id" "$acct" "$seq" "$acct"
           ;;
         *'"method":"session/resume"'*)
-          sid=$(extract_session_id "$line")
+          if [ ! -f "$init_flag" ]; then
+            printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32002,"message":"initialize not completed yet"}}\n' "$id"
+            continue
+          fi
+          sid=$(extract_session_id "$prefix")
           printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s","resumed":true,"account":"%s"}}\n' "$id" "$sid" "$acct"
           ;;
         *'"method":"session/prompt"'*)
-          sid=$(extract_session_id "$line")
-          printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s","account":"%s","reply":"handled-by-%s"}}\n' "$id" "$sid" "$acct" "$acct"
+          sid=$(extract_session_id "$prefix")
+          line_len=${#line}
+          case "$prefix" in
+            *'"prompt":"large-stream"'*)
+              chunk='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+              i=0
+              while [ "$i" -lt 13 ]; do
+                chunk="${chunk}${chunk}"
+                i=$((i + 1))
+              done
+              chunk="${chunk}EXTRA_PAYLOAD_OVER_512KB"
+              printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","delta":"%s"}}\n' "$sid" "$chunk"
+              ;;
+          esac
+          printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s","account":"%s","reply":"handled-by-%s","receivedBytes":%d}}\n' "$id" "$sid" "$acct" "$acct" "$line_len"
           ;;
         *)
           printf '{"jsonrpc":"2.0","id":%s,"result":{"ok":true,"account":"%s"}}\n' "$id" "$acct"
           ;;
       esac
     done
+    wait
     exit 0
     ;;
   *)
@@ -202,6 +238,7 @@ weight = 1
             .arg("daemon")
             .env("AGYPOOL_CONFIG", &config_path)
             .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -287,6 +324,7 @@ weight = 1
         let mut cmd = Command::new(AGYPOOL_BIN);
         cmd.env("AGYPOOL_CONFIG", &self.config_path)
             .env("HOME", &self.home)
+            .env("XDG_CONFIG_HOME", self.home.join(".config"))
             .kill_on_drop(true);
         cmd
     }
@@ -320,6 +358,15 @@ impl AcpClient {
     }
 
     async fn rpc(&mut self, request: &Value) -> Value {
+        let (updates, response) = self.rpc_with_updates(request).await;
+        assert!(
+            updates.is_empty(),
+            "unexpected notifications before response: {updates:?}"
+        );
+        response
+    }
+
+    async fn rpc_with_updates(&mut self, request: &Value) -> (Vec<Value>, Value) {
         let encoded = serde_json::to_string(request).expect("serialize JSON-RPC request");
         self.stdin
             .write_all(encoded.as_bytes())
@@ -331,15 +378,23 @@ impl AcpClient {
             .expect("write trailing newline");
         self.stdin.flush().await.expect("flush acp stdin");
 
-        let mut line = String::new();
-        let bytes = timeout(Duration::from_secs(5), self.stdout.read_line(&mut line))
-            .await
-            .expect("timed out waiting for JSON-RPC response")
-            .expect("read JSON-RPC response line");
-        assert!(bytes > 0, "agypool acp closed stdout unexpectedly");
-        serde_json::from_str(line.trim()).unwrap_or_else(|err| {
-            panic!("invalid JSON-RPC response from agypool acp: {err}; raw={line:?}")
-        })
+        let mut notifications = Vec::new();
+        loop {
+            let mut line = String::new();
+            let bytes = timeout(Duration::from_secs(10), self.stdout.read_line(&mut line))
+                .await
+                .expect("timed out waiting for JSON-RPC response")
+                .expect("read JSON-RPC response line");
+            assert!(bytes > 0, "agypool acp closed stdout unexpectedly");
+            let frame: Value = serde_json::from_str(line.trim()).unwrap_or_else(|err| {
+                panic!("invalid JSON-RPC frame from agypool acp: {err}; raw={line:?}")
+            });
+            if frame.get("method").is_some() && frame.get("id").is_none() {
+                notifications.push(frame);
+            } else {
+                return (notifications, frame);
+            }
+        }
     }
 
     async fn close(mut self) {
@@ -471,6 +526,10 @@ async fn assert_round_robin_sessions(harness: &TestHarness) -> (String, String) 
             "params": { "model": "gemini-2.5-pro" }
         }))
         .await;
+    assert!(
+        new2.get("error").is_none(),
+        "session/new on acc2 failed (replay_init race?): {new2}"
+    );
     let sess2 = new2["result"]["sessionId"]
         .as_str()
         .expect("sessionId from second session/new")
@@ -510,7 +569,10 @@ async fn assert_round_robin_sessions(harness: &TestHarness) -> (String, String) 
     (sess1, sess2)
 }
 
-async fn assert_cross_process_resume(harness: &TestHarness, acc2_session_id: &str) {
+async fn assert_cross_process_resume_and_large_stream(
+    harness: &TestHarness,
+    acc2_session_id: &str,
+) {
     let mut client = AcpClient::spawn(harness);
 
     let init = client
@@ -526,6 +588,8 @@ async fn assert_cross_process_resume(harness: &TestHarness, acc2_session_id: &st
         "round-robin cursor should land initialize on acc1 before session/resume reroutes to acc2"
     );
 
+    // acc2 sleeps 0.15s before answering `initialize` and rejects `session/resume` with JSON-RPC
+    // error `-32002` if `initialize` has not completed yet — proving the oneshot handshake works.
     let resumed = client
         .rpc(&json!({
             "jsonrpc": "2.0",
@@ -534,6 +598,10 @@ async fn assert_cross_process_resume(harness: &TestHarness, acc2_session_id: &st
             "params": { "sessionId": acc2_session_id }
         }))
         .await;
+    assert!(
+        resumed.get("error").is_none(),
+        "session/resume on acc2 failed (replay_init race?): {resumed}"
+    );
     assert_eq!(resumed["result"]["sessionId"], acc2_session_id);
     assert_eq!(resumed["result"]["resumed"], true);
     assert_eq!(resumed["result"]["account"], "acc2");
@@ -548,6 +616,45 @@ async fn assert_cross_process_resume(harness: &TestHarness, acc2_session_id: &st
         .await;
     assert_eq!(resumed_prompt["result"]["account"], "acc2");
     assert_eq!(resumed_prompt["result"]["reply"], "handled-by-acc2");
+
+    // Large payload (>512 KB) `session/prompt` + `session/update` streaming round-trip
+    // exercising the zero-copy fast path on both stdin and child stdout.
+    let large_attachment = "B".repeat(540 * 1024);
+    let (updates, large_resp) = client
+        .rpc_with_updates(&json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "session/prompt",
+            "params": {
+                "prompt": "large-stream",
+                "sessionId": acc2_session_id,
+                "zAttachment": large_attachment,
+            }
+        }))
+        .await;
+    assert_eq!(
+        updates.len(),
+        1,
+        "expected 1 large session/update notification"
+    );
+    assert_eq!(updates[0]["method"], "session/update");
+    assert_eq!(updates[0]["params"]["sessionId"], acc2_session_id);
+    let streamed_delta = updates[0]["params"]["delta"]
+        .as_str()
+        .expect("delta string in session/update");
+    assert!(
+        streamed_delta.len() > 512 * 1024,
+        "expected >512 KB streamed session/update delta, got {} bytes",
+        streamed_delta.len()
+    );
+    assert_eq!(large_resp["result"]["account"], "acc2");
+    let received_bytes = large_resp["result"]["receivedBytes"]
+        .as_u64()
+        .expect("receivedBytes in large session/prompt response");
+    assert!(
+        received_bytes > 512 * 1024,
+        "expected >512 KB request delivered to worker, got {received_bytes} bytes"
+    );
 
     client.close().await;
 }
@@ -617,23 +724,200 @@ async fn assert_http_quota(harness: &TestHarness) {
     assert!((acc2_5h.used_percent - 5.0).abs() < 0.1);
 }
 
+async fn assert_status_and_reload(harness: &TestHarness) {
+    // 1. `agypool status` prints routing strategy and human-friendly quota freshness.
+    let status_out = harness
+        .agypool_command()
+        .arg("status")
+        .output()
+        .await
+        .expect("run agypool status");
+    assert!(
+        status_out.status.success(),
+        "agypool status failed: {}",
+        String::from_utf8_lossy(&status_out.stderr)
+    );
+    let status_stdout = String::from_utf8_lossy(&status_out.stdout);
+    assert!(
+        status_stdout.contains("round-robin"),
+        "expected routing strategy in status output: {status_stdout}"
+    );
+    assert!(
+        status_stdout.contains("updated ") && status_stdout.contains("ago"),
+        "expected human-friendly quota freshness in status output: {status_stdout}"
+    );
+
+    // 2. `agypool reload` live-reloads config in the running daemon.
+    let reload_out = harness
+        .agypool_command()
+        .arg("reload")
+        .output()
+        .await
+        .expect("run agypool reload");
+    assert!(
+        reload_out.status.success(),
+        "agypool reload failed: {}",
+        String::from_utf8_lossy(&reload_out.stderr)
+    );
+}
+
+async fn assert_clear_cooldown_and_tos_pause(harness: &TestHarness) {
+    // 3. `agypool account clear-cooldown acc1` restores an account from cooldown to active.
+    let report_quota = send_ipc_request(
+        &harness.socket_path,
+        &IpcRequest::ReportError {
+            account_id: "acc1".to_string(),
+            kind: ReportedErrorKind::QuotaExhausted,
+            message: "429 RESOURCE_EXHAUSTED".to_string(),
+        },
+    )
+    .await
+    .expect("report quota error on acc1");
+    assert!(matches!(report_quota, IpcResponse::Ok));
+
+    let clear_cd_out = harness
+        .agypool_command()
+        .args(["account", "clear-cooldown", "acc1"])
+        .output()
+        .await
+        .expect("run agypool account clear-cooldown acc1");
+    assert!(
+        clear_cd_out.status.success(),
+        "agypool account clear-cooldown failed: {}",
+        String::from_utf8_lossy(&clear_cd_out.stderr)
+    );
+    if let Ok(IpcResponse::Status { accounts, .. }) =
+        send_ipc_request(&harness.socket_path, &IpcRequest::Status).await
+    {
+        let acc1 = accounts
+            .iter()
+            .find(|a| a.account.id == "acc1")
+            .expect("acc1 in status");
+        assert_eq!(acc1.account.status, AccountStatus::Active);
+        assert!(acc1.account.cooldown_until_ms.is_none());
+    } else {
+        panic!("expected IpcResponse::Status after clear-cooldown");
+    }
+
+    // 4. `agypool clear-tos-pause` clears the pool-wide TOS pause circuit breaker.
+    let report_tos = send_ipc_request(
+        &harness.socket_path,
+        &IpcRequest::ReportError {
+            account_id: "acc2".to_string(),
+            kind: ReportedErrorKind::TosViolation,
+            message: "403 PERMISSION_DENIED: TOS_VIOLATION".to_string(),
+        },
+    )
+    .await
+    .expect("report TOS error on acc2");
+    assert!(matches!(report_tos, IpcResponse::Ok));
+
+    if let Ok(IpcResponse::Status {
+        tos_pause_until_ms, ..
+    }) = send_ipc_request(&harness.socket_path, &IpcRequest::Status).await
+    {
+        assert!(
+            tos_pause_until_ms.is_some(),
+            "expected tos_pause_until_ms to be set after TOS violation"
+        );
+    } else {
+        panic!("expected IpcResponse::Status after TOS violation");
+    }
+
+    let clear_tos_out = harness
+        .agypool_command()
+        .arg("clear-tos-pause")
+        .output()
+        .await
+        .expect("run agypool clear-tos-pause");
+    assert!(
+        clear_tos_out.status.success(),
+        "agypool clear-tos-pause failed: {}",
+        String::from_utf8_lossy(&clear_tos_out.stderr)
+    );
+
+    if let Ok(IpcResponse::Status {
+        tos_pause_until_ms, ..
+    }) = send_ipc_request(&harness.socket_path, &IpcRequest::Status).await
+    {
+        assert!(
+            tos_pause_until_ms.is_none(),
+            "expected tos_pause_until_ms to be cleared"
+        );
+    } else {
+        panic!("expected IpcResponse::Status after clear-tos-pause");
+    }
+}
+
+async fn assert_service_install_and_doctor(harness: &TestHarness) {
+    // 5. `agypool service install --dry-run` renders a clean user systemd unit without writing.
+    let svc_out = harness
+        .agypool_command()
+        .args(["service", "install", "--dry-run"])
+        .output()
+        .await
+        .expect("run agypool service install --dry-run");
+    assert!(
+        svc_out.status.success(),
+        "agypool service install --dry-run failed: {}",
+        String::from_utf8_lossy(&svc_out.stderr)
+    );
+    let svc_stdout = String::from_utf8_lossy(&svc_out.stdout);
+    assert!(svc_stdout.contains("[Unit]"));
+    assert!(svc_stdout.contains("[Service]"));
+    assert!(svc_stdout.contains("ExecStart="));
+    assert!(svc_stdout.contains("daemon"));
+    assert!(svc_stdout.contains("Restart=on-failure"));
+    assert!(svc_stdout.contains("WantedBy=default.target"));
+    assert!(
+        !harness
+            .home
+            .join(".config/systemd/user/agypoold.service")
+            .exists(),
+        "--dry-run must not write unit file to disk"
+    );
+
+    // 6. `agypool doctor --fix` repairs dirs/symlinks and prints T3 Code configuration summary.
+    let doctor_out = harness
+        .agypool_command()
+        .args(["doctor", "--fix"])
+        .output()
+        .await
+        .expect("run agypool doctor --fix");
+    assert!(
+        doctor_out.status.success(),
+        "agypool doctor --fix failed: {}",
+        String::from_utf8_lossy(&doctor_out.stderr)
+    );
+    let doctor_stdout = String::from_utf8_lossy(&doctor_out.stdout);
+    assert!(doctor_stdout.contains("Binary path"));
+    assert!(doctor_stdout.contains("ANTIGRAVITY_DATA_DIR"));
+    assert!(doctor_stdout.contains("HTTP Quota Source URL"));
+}
+
 #[tokio::test]
 async fn end_to_end_acp_multiplexing_resume_usage_and_http_quota() {
     let harness = TestHarness::start().await;
 
-    // 1. `agypool --version` delegates to the configured official/mock binary.
+    // 1. `agypool --version` delegates to daemon cached version / configured official binary.
     assert_version(&harness).await;
 
     // 2. `agypool acp` routes 2 separate `session/new` calls across acc1 and acc2 via round-robin.
     let (_sess1, sess2) = assert_round_robin_sessions(&harness).await;
 
     // 3. A brand-new `agypool acp` process whose `initialize` lands on `acc1` transparently
-    //    routes `session/resume` + `session/prompt` for `sess2` to `acc2`.
-    assert_cross_process_resume(&harness, &sess2).await;
+    //    routes `session/resume` + `session/prompt` (including >512 KB streaming) to `acc2`,
+    //    awaiting acc2's delayed `initialize` confirmation before forwarding `session/resume`.
+    assert_cross_process_resume_and_large_stream(&harness, &sess2).await;
 
     // 4. `agypool usage --json` returns aggregated best remaining quota across acc1 and acc2.
     assert_aggregated_usage(&harness).await;
 
     // 5. HTTP `GET /t3/usage-limits` returns T3 Code native schema (`version: 1`) with both accounts.
     assert_http_quota(&harness).await;
+
+    // 6. Management CLI commands: status, reload, clear-cooldown, clear-tos-pause, service install --dry-run, doctor --fix.
+    assert_status_and_reload(&harness).await;
+    assert_clear_cooldown_and_tos_pause(&harness).await;
+    assert_service_install_and_doctor(&harness).await;
 }

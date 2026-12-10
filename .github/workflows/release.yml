@@ -28,7 +28,7 @@ jobs:
             cross: true
             strip: aarch64-linux-gnu-strip
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-latest
             cross: false
             strip: strip
     steps:

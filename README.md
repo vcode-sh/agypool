@@ -7,7 +7,7 @@ You have more than one Antigravity account. Your coding app only knows how to us
 Your logins stay on your machine and are only ever used by Google's own, unmodified `antigravity` program. Each account gets its own folder; `agypool` never sends tokens anywhere or calls Google itself. It only decides *which* account gets each chat.
 
 > [!NOTE]
-> Early but working: tested live in T3 Code with two accounts (new chats, resumed chats, Gemini and Claude models, limits and usage). Linux is supported today. macOS builds but hasn't been tested live yet and has no background-service installer. No release binaries yet, so you build it yourself (one command).
+> Early but working: tested live in T3 Code with two accounts (new chats, resumed chats, Gemini and Claude models, limits and usage). Linux is supported today. macOS builds but hasn't been tested live yet and has no background-service installer.
 
 ## How it works (30 seconds)
 
@@ -26,18 +26,27 @@ More detail: [How it works](./docs/how-it-works.md).
 
 ## Quick start
 
-You need [Rust](https://rustup.rs) 1.90 or newer.
+**1. Install.** Download the archive for your system from [Releases](https://github.com/vcode-sh/agypool/releases/latest) and put `agypool` on your `PATH`:
 
 ```bash
-# 1. Build and install
-cargo build --release
-cp target/release/agypool ~/.local/bin/agypool
+# Linux x64 (use aarch64-unknown-linux-gnu for ARM, aarch64-apple-darwin for Apple Silicon)
+tar -xzf agypool-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+mkdir -p ~/.local/bin
+cp agypool-v0.1.0-x86_64-unknown-linux-gnu/agypool ~/.local/bin/
+```
 
-# 2. Add accounts
+On a Mac, the download isn't signed yet. Allow it once with `xattr -d com.apple.quarantine ~/.local/bin/agypool`.
+
+Or build it yourself with [Rust](https://rustup.rs) 1.90+: `cargo build --release && cp target/release/agypool ~/.local/bin/`.
+
+**2. Add accounts and start the helper:**
+
+```bash
+# Add accounts
 agypool account import-t3 primary          # reuse the account already signed in to T3 Code
 agypool account add secondary              # sign in another Google account (opens a link)
 
-# 3. Check everything and start the background helper
+# Check everything and start the background helper
 agypool doctor --fix
 agypool service install                    # Linux: starts automatically from now on
 agypool status

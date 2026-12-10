@@ -62,7 +62,8 @@ jobs:
           stage="dist/agypool-${tag}-${{ matrix.target }}"
           mkdir -p "$stage"
           cp "$bin" "$stage/agypool"
-          cp LICENSE README.md config.example.toml "$stage/"
+          cp LICENSE README.md CHANGELOG.md config.example.toml "$stage/"
+          cp -R docs "$stage/docs"
           tar -C dist -czf "dist/agypool-${tag}-${{ matrix.target }}.tar.gz" "agypool-${tag}-${{ matrix.target }}"
 
       - name: Upload release archive
@@ -79,6 +80,25 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          awk -v ver="$version" '
+            $0 ~ "^## \\[" ver "\\]" { found = 1; next }
+            found && /^## \[/ { exit }
+            found && /^\[[^]]+\]: / { next }
+            found { print }
+          ' CHANGELOG.md > RELEASE_NOTES.md
+          if ! grep -q '[^[:space:]]' RELEASE_NOTES.md; then
+            echo "::error::CHANGELOG.md has no section for ${version}"
+            exit 1
+          fi
+          cat RELEASE_NOTES.md
+
       - name: Download release archives
         uses: actions/download-artifact@v8
         with:
@@ -97,7 +117,7 @@ jobs:
       - name: Upload assets to GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          generate_release_notes: true
+          body_path: RELEASE_NOTES.md
           files: |
             dist/agypool-*.tar.gz
             dist/SHA256SUMS.txt

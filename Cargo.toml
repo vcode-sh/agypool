@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/agypool-core",
+  "crates/agypool-store",
+  "crates/agypool-daemon",
+  "crates/agypool-cli",
+]
+
+[workspace.package]
+version = "0.0.1-dev"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/vcode-sh/agypool"
+rust-version = "1.88"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+module_name_repetitions = "allow"

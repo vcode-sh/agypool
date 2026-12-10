@@ -1,0 +1,37 @@
+name: Bug Report
+description: Report a bug in agypool
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please redact all account emails, OAuth tokens, local usernames, and private URLs before submitting.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Configure ...
+        2. Run ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions
+      description: agypool version, antigravity CLI version (`antigravity --version`), T3 Code version, and OS.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs / `agypool doctor` output
+      render: text

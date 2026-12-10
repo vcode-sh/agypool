@@ -1,0 +1,79 @@
+# agypool
+
+**Native ACP multi-account router and quota aggregator for Google Antigravity (`agy`).**
+
+`agypool` lets ACP-native coding clients — such as **T3 Code**, Zed, and Neovim — seamlessly use multiple Google Antigravity accounts with automatic routing, strict session affinity, live quota polling, and per-account usage limits **without** extracting OAuth tokens, emulating tools over HTTP `/v1/*`, or turning `agy` into a raw model proxy.
+
+> [!NOTE]
+> `agypool` is currently in early scaffolding (`v0.0.1-dev`). See [`todo/`](./todo/) for the verified technical research, architecture, and implementation roadmap.
+
+## Why ACP-native?
+
+Existing multi-account wrappers translate Antigravity (`agy`) into an OpenAI/Anthropic HTTP endpoint (`/v1/chat/completions` or `/v1/responses`), forcing coding agents to run an extra harness on top, emulate tool calls, lose native Antigravity capabilities, and blur the boundary with Google Antigravity Terms of Service Section 6 (which forbids repurposing the harness as a raw model proxy for an external agent loop while explicitly permitting running the unmodified `agy` harness via ACP).
+
+`agypool` stays strictly at the **ACP protocol boundary**:
+
+```text
+T3 Code (native Antigravity provider, Binary path = agypool)
+        │
+        │  100% native ACP (JSON-RPC stdio) + `usage --json`
+        ▼
+    agypool (thin Rust CLI shim, ~1–2 ms startup)
+        │  ◄── Unix Socket IPC ──► agypoold (daemon)
+        │                            • SQLite WAL: sessionId -> accountId
+        │                            • Routing: round-robin / soonest-reset-first / most-remaining / fill-first
+        │                            • Model-family aware (gemini vs 3p Claude/GPT)
+        │                            • Background `agy usage --json` poller & cooldowns
+        │                            • HTTP Quota Source (/t3/usage-limits) for T3 Code
+        ▼
+  Unmodified official `antigravity acp` processes (isolated GEMINI_HOME per account)
+```
+
+### Key Properties
+
+- **100% native Antigravity experience in T3 Code**: native file edits, shell, `/plan`, `/goal`, subagents, prompt steering, MCP servers, skills, and multimodal attachments (images, PDFs, audio, video).
+- **Zero token extraction**: authentication, token storage, and upstream requests remain exclusively inside Google's official `antigravity` CLI.
+- **Session affinity**: once `session/new` selects an account, `sessionId -> accountId` is persisted in SQLite WAL so `session/resume` and `session/load` always return to the originating account (preserving prompt caches and cryptographic session state).
+- **Smart multi-account routing**: supports `round-robin` (parallel threads across accounts), `soonest-reset-first`, `most-remaining`, and `fill-first`, aware of Antigravity's separate `gemini` and `3p` (Claude/GPT) quota buckets.
+- **Full Usage & Limits visibility in T3 Code**:
+  - Exposes a T3 Code-compatible **HTTP Quota Source** (`GET /t3/usage-limits`) showing every account's 5-hour and weekly bars in **Usage → Limits**.
+  - Aggregates `agypool usage --json` for T3 Code's native provider probe.
+  - Prints the `ANTIGRAVITY_DATA_DIR` paths so T3 Code's **Usage** tab tracks 100% of token/cost history across all pooled accounts.
+- **CLIProxyAPI ecosystem friendly**: designed to live cleanly alongside CLIProxyAPI without breaking Claude/Codex hubs, with an optional Phase 3 C ABI (`cdylib`) plugin planned.
+
+## Project Status & Roadmap
+
+- [x] Research T3 Code (`AntigravityDriver`, `AntigravityUsage`, `UsageLimitSources`), `antigravity` 1.5.28 CLI/ACP contract, and CLIProxyAPI v8 plugin ABI
+- [x] Repository scaffold, open-source governance, and Rust workspace layout
+- [ ] **Phase 1 (MVP)**: `agypoold` daemon, SQLite WAL store, account isolation (`GEMINI_HOME` + `SSH_CONNECTION` + `usage-home`), `agypool` ACP pass-through shim, `usage --json` poller, HTTP Quota Source (`/t3/usage-limits`), and `doctor` diagnostics
+- [ ] **Phase 2 (Hardening & OSS Release)**: `soonest-reset-first` & model-family aware routing, TOS/cooldown circuit breakers, systemd/launchd service templates, cross-platform release binaries
+- [ ] **Phase 3 (Optional CLIProxyAPI Integration)**: native C ABI (`cdylib`) plugin sharing the `agypoold` account pool
+
+See [`todo/04-plan.md`](./todo/04-plan.md) for the full breakdown.
+
+## Configuration
+
+Copy [`config.example.toml`](./config.example.toml) to `~/.config/agypool/config.toml` and adjust as needed (never commit your local `config.toml` or account directories).
+
+## Development
+
+Requires Rust 1.88+ (Edition 2024).
+
+```bash
+cargo check --workspace
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+## Contributing & Security
+
+- Please read [`CONTRIBUTING.md`](./CONTRIBUTING.md) and [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md) before opening a PR.
+- Security guidelines and disclosure instructions are in [`SECURITY.md`](./SECURITY.md).
+
+## Disclaimer
+
+`agypool` is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Google, T3 Code, or CLIProxyAPI. Users are solely responsible for complying with the terms of service applicable to their accounts.
+
+## License
+
+MIT — see [`LICENSE`](./LICENSE).

@@ -1,0 +1,87 @@
+# Rust build artifacts
+/target/
+**/*.rs.bk
+*.pdb
+*.profraw
+*.profdata
+*.lcov
+cobertura.xml
+
+# Local configuration (keep tracked examples)
+config.toml
+config.local.toml
+config.yaml
+config.yml
+config.json
+!config.example.toml
+.env
+.env.*
+!.env.example
+
+# Secrets, keys, and provider OAuth credentials — NEVER commit
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.jks
+*.secret
+*.secrets
+secrets/
+antigravity-oauth-token
+antigravity-oauth-token.*
+oauth-token*
+oauth_token*
+credentials.json
+client_secret*.json
+
+# Account homes, auth pools, and runtime state
+auth/
+auths/
+accounts/
+.agy-accounts/
+.agypool/
+usage-home/
+state/
+data/
+*.cds
+
+# Databases, sockets, locks, and logs
+*.sqlite
+*.sqlite3
+*.sqlite-shm
+*.sqlite-wal
+*.db
+*.db-shm
+*.db-wal
+*.sock
+*.pid
+*.log
+logs/
+
+# Temporary files and scratch directories
+tmp/
+.tmp/
+*.tmp
+*.bak
+*.swp
+*.swo
+*~
+
+# OS clutter
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+Desktop.ini
+
+# Editors, IDEs, and local AI coding-agent state
+.idea/
+.vscode/
+!.vscode/extensions.json
+.claude/
+.gemini/
+.agents/
+.cursor/
+.worktrees/
+.t3/

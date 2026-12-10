@@ -1,0 +1,19 @@
+[package]
+name = "agypool-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "agypool"
+path = "src/main.rs"
+
+[dependencies]
+agypool-core = { path = "../agypool-core" }
+agypool-daemon = { path = "../agypool-daemon" }
+agypool-store = { path = "../agypool-store" }
+
+[lints]
+workspace = true

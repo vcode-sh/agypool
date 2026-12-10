@@ -166,10 +166,18 @@ pub fn build_aggregated_usage_json(per_account_buckets: &[&[QuotaBucket]]) -> se
     use std::collections::BTreeMap;
 
     // Group -> BucketId -> best bucket (highest remaining_fraction; tie-break earliest reset)
-    let mut grouped: BTreeMap<String, BTreeMap<String, QuotaBucket>> = BTreeMap::new();
+    // Keyed by (display rank, group name) so Gemini is listed before Claude/GPT.
+    let mut grouped: BTreeMap<(u8, String), BTreeMap<String, QuotaBucket>> = BTreeMap::new();
     for buckets in per_account_buckets {
         for bucket in *buckets {
-            let group_entry = grouped.entry(bucket.group_name.clone()).or_default();
+            // T3 Code labels these bars `<group name> · <window>`; naming the group "Pool …"
+            // keeps them apart from the per-account bars of the HTTP quota source.
+            let group_entry = grouped
+                .entry((
+                    display_rank(bucket).0,
+                    format!("Pool {}", short_family_label(bucket)),
+                ))
+                .or_default();
             group_entry
                 .entry(bucket.id.clone())
                 .and_modify(|existing| {
@@ -183,7 +191,7 @@ pub fn build_aggregated_usage_json(per_account_buckets: &[&[QuotaBucket]]) -> se
 
     let groups: Vec<serde_json::Value> = grouped
         .into_iter()
-        .map(|(group_name, buckets)| {
+        .map(|((_, group_name), buckets)| {
             let bucket_values: Vec<serde_json::Value> = buckets
                 .into_values()
                 .map(|b| {
@@ -250,21 +258,66 @@ pub struct T3HttpQuotaWindow {
     pub resets_at: Option<String>,
 }
 
-/// Converts normalized [`QuotaBucket`] entries into T3 Code `UsageLimitSources` HTTP windows.
+/// Short model-family name for UI labels (`Gemini`, `Claude/GPT`), falling back to the
+/// upstream group name for buckets agypool does not recognise.
 #[must_use]
-pub fn buckets_to_t3_windows(buckets: &[QuotaBucket]) -> Vec<T3HttpQuotaWindow> {
-    buckets
-        .iter()
+pub fn short_family_label(bucket: &QuotaBucket) -> String {
+    let id = bucket.id.to_ascii_lowercase();
+    if id.starts_with("gemini-") {
+        "Gemini".to_string()
+    } else if id.starts_with("3p-") {
+        "Claude/GPT".to_string()
+    } else {
+        bucket.group_name.clone()
+    }
+}
+
+fn short_window_label(window_kind: &str) -> &str {
+    match window_kind {
+        "5h" => "5h",
+        "weekly" => "7d",
+        other => other,
+    }
+}
+
+/// Display order: Gemini before Claude/GPT, 5-hour before weekly.
+fn display_rank(bucket: &QuotaBucket) -> (u8, u8) {
+    let family = u8::from(!bucket.id.to_ascii_lowercase().starts_with("gemini-"));
+    let window = match bucket.window_kind.as_str() {
+        "5h" => 0,
+        "weekly" => 1,
+        _ => 2,
+    };
+    (family, window)
+}
+
+/// Converts one account's [`QuotaBucket`] entries into T3 Code `UsageLimitSources` HTTP windows.
+///
+/// T3 Code's compact limits popover shows only the window label, truncated to ~18 characters,
+/// and never the account. Labels therefore start with the account: `Primary Gemini 5h`.
+#[must_use]
+pub fn buckets_to_t3_windows(
+    account_label: &str,
+    buckets: &[QuotaBucket],
+) -> Vec<T3HttpQuotaWindow> {
+    let mut ordered: Vec<&QuotaBucket> = buckets.iter().collect();
+    ordered.sort_by_key(|b| display_rank(b));
+    ordered
+        .into_iter()
         .map(|b| {
-            let (kind, window_label) = match b.window_kind.as_str() {
-                "5h" => ("session", "5-hour"),
-                "weekly" => ("weekly", "Weekly"),
-                other => ("other", other),
+            let kind = match b.window_kind.as_str() {
+                "5h" => "session",
+                "weekly" => "weekly",
+                _ => "other",
             };
             T3HttpQuotaWindow {
                 id: b.id.clone(),
                 kind: kind.to_string(),
-                label: format!("{} · {window_label}", b.group_name),
+                label: format!(
+                    "{account_label} {} {}",
+                    short_family_label(b),
+                    short_window_label(&b.window_kind)
+                ),
                 used_percent: (b.used_percent() * 10.0).round() / 10.0,
                 resets_at: b.resets_at_iso(),
             }
@@ -328,8 +381,26 @@ mod tests {
             .expect("gemini-weekly");
         assert!((gemini_weekly.remaining_fraction - 0.95).abs() < 1e-6);
 
-        let t3_windows = buckets_to_t3_windows(&acc1);
-        assert_eq!(t3_windows[0].kind, "weekly");
-        assert_eq!(t3_windows[1].kind, "session");
+        let groups: Vec<&str> = agg["command"]["data"]["groups"]
+            .as_array()
+            .expect("groups")
+            .iter()
+            .filter_map(|g| g["name"].as_str())
+            .collect();
+        assert_eq!(groups, ["Pool Gemini", "Pool Claude/GPT"]);
+
+        let t3_windows = buckets_to_t3_windows("Primary", &acc1);
+        let labels: Vec<&str> = t3_windows.iter().map(|w| w.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Primary Gemini 5h",
+                "Primary Gemini 7d",
+                "Primary Claude/GPT 5h",
+                "Primary Claude/GPT 7d"
+            ]
+        );
+        assert_eq!(t3_windows[0].kind, "session");
+        assert_eq!(t3_windows[1].kind, "weekly");
     }
 }

@@ -63,7 +63,8 @@
   - [x] Daemon polls both accounts; `GET /t3/usage-limits` returns both; T3 Code's usage probe reaches the daemon through the shim
   - [x] Model, reasoning level and family recorded for Gemini Neon/Carbon/Hydrogen and Claude Opus/Sonnet sessions
   - [x] Follow-up message in an existing thread (`session/resume` after T3 Code restarts the runtime) returns to the owning account: 8 old Gemini and Claude threads resumed on their own account, conversation files written only there
-  - [ ] **Usage → Limits** shows separate bars per account; **Usage** tab counts tokens from both accounts (`ANTIGRAVITY_DATA_DIR`)
+  - [x] **Usage → Limits** shows every account's bars (labels shortened to `Primary Gemini 5h` etc. after the first live check, since T3 Code truncates labels and hides the account)
+  - [ ] **Usage** tab counts tokens from both accounts (`ANTIGRAVITY_DATA_DIR`)
   - [ ] Quota exhaustion on one account moves new threads to the other (observed live, not only in tests)
 
 ---

@@ -574,7 +574,7 @@ impl DaemonState {
                     id: account.id.clone(),
                     label: format!("Antigravity · {}", account.label),
                     provider_instance_id: config.http_quota.provider_instance_id.clone(),
-                    windows: buckets_to_t3_windows(buckets),
+                    windows: buckets_to_t3_windows(&account.label, buckets),
                 }
             })
             .collect();

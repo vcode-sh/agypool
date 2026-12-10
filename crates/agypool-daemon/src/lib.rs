@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
-use agypool_core::account::AccountStatus;
+use agypool_core::account::{Account, AccountStatus};
+use agypool_core::acp::{ObservedErrorSignal, classify_error_text};
 use agypool_core::config::{AppConfig, RoutingStrategy};
 use agypool_core::ipc::{AccountStatusSnapshot, IpcRequest, IpcResponse, ReportedErrorKind};
 use agypool_core::quota::{
@@ -619,7 +620,9 @@ pub async fn poll_accounts_once(state: &Arc<DaemonState>, target_account: Option
                 Ok(buckets) => {
                     if let Ok(mut store) = state_clone.store.lock() {
                         let _ = store.replace_account_quotas(&account.id, &buckets);
-                        if account.status == AccountStatus::NeedsReauth {
+                        if account.status == AccountStatus::NeedsReauth
+                            || account.last_error.is_some()
+                        {
                             let _ = store.update_account_health(
                                 &account.id,
                                 AccountStatus::Active,
@@ -631,6 +634,7 @@ pub async fn poll_accounts_once(state: &Arc<DaemonState>, target_account: Option
                 }
                 Err(err) => {
                     warn!(account_id = %account.id, error = %err, "usage poll failed");
+                    record_poll_failure(&state_clone, &account, &err);
                 }
             }
         });
@@ -639,6 +643,45 @@ pub async fn poll_accounts_once(state: &Arc<DaemonState>, target_account: Option
     while let Some(res) = join_set.join_next().await {
         if let Err(err) = res {
             warn!(error = %err, "usage poll task failed");
+        }
+    }
+}
+
+fn record_poll_failure(state: &Arc<DaemonState>, account: &Account, err: &str) {
+    let cfg = state.config_snapshot();
+    let now_ms = Utc::now().timestamp_millis();
+    let Ok(store) = state.store.lock() else {
+        return;
+    };
+    match classify_error_text(err) {
+        Some(ObservedErrorSignal::AuthRequired { .. }) => {
+            let _ = store.update_account_health(
+                &account.id,
+                AccountStatus::NeedsReauth,
+                None,
+                Some(err),
+            );
+        }
+        Some(ObservedErrorSignal::TosViolation { .. }) => {
+            let _ = store.update_account_health(
+                &account.id,
+                AccountStatus::TosDisabled,
+                None,
+                Some(err),
+            );
+            if cfg.routing.tos_pause_window_secs > 0 {
+                let pause_ms =
+                    now_ms + i64::try_from(cfg.routing.tos_pause_window_secs).unwrap_or(0) * 1000;
+                let _ = store.set_tos_pause_until_ms(pause_ms);
+            }
+        }
+        _ => {
+            let _ = store.update_account_health(
+                &account.id,
+                account.status,
+                account.cooldown_until_ms,
+                Some(err),
+            );
         }
     }
 }

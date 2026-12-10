@@ -19,3 +19,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Fast, lightweight pass-through**: forwards ACP messages without rewriting or re-parsing payloads, caches the `antigravity` version check (~2 ms), and polls multiple accounts' quotas in parallel.
 - **Automatic error protection**: when an account hits a rate limit, needs re-login, or triggers a TOS warning, `agypool` stops routing new chats there automatically while keeping your other accounts working.
 - **Automated CI & release builds**: runs formatting, linting, security hygiene, and end-to-end tests on Linux, and builds release archives for Linux (`x64`, `arm64`) and Apple Silicon macOS (`arm64`).
+
+### Fixed
+
+- **True per-account login & session isolation**: `agypool account add` and `agypool acp` now pass each account's own `--gemini-dir` and `--app-data-dir` to `antigravity`, preventing logins from landing in `~/.gemini` and preventing T3 Code's single-profile flags from leaking across pooled accounts.
+- **Clearer account errors in `agypool status`**: when an account fails quota polling (for example, Google asks to verify the account in a browser), `agypool` automatically marks it `needs_reauth`, skips it for new chats, and shows the exact message/link in `agypool status`.
+

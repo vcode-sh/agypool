@@ -110,6 +110,44 @@ pub fn is_valid_account_id(id: &str) -> bool {
         && id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
 }
 
+/// Subdirectory under each account's `gemini-home` used by `antigravity acp --app-data-dir`.
+pub const ANTIGRAVITY_APP_DATA_DIR: &str = "antigravity-acp";
+
+/// Rewrites client-forwarded `antigravity acp` flags so each account worker is strictly isolated
+/// to its own `--gemini-dir` and `--app-data-dir` (preventing T3 Code's single-profile flags or
+/// default `$HOME/.gemini/antigravity-cli` paths from leaking across pooled accounts).
+#[must_use]
+pub fn rewrite_acp_args_for_account(
+    forwarded_args: &[String],
+    paths: &AccountPaths,
+) -> Vec<String> {
+    let mut out = Vec::with_capacity(forwarded_args.len() + 4);
+    let mut skip_next = false;
+
+    for arg in forwarded_args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        match arg.as_str() {
+            "--gemini-dir" | "--gemini_dir" | "--app-data-dir" | "--app_data_dir" => {
+                skip_next = true;
+            }
+            s if s.starts_with("--gemini-dir=")
+                || s.starts_with("--gemini_dir=")
+                || s.starts_with("--app-data-dir=")
+                || s.starts_with("--app_data_dir=") => {}
+            _ => out.push(arg.clone()),
+        }
+    }
+
+    out.push("--gemini-dir".to_string());
+    out.push(paths.gemini_home.to_string_lossy().into_owned());
+    out.push("--app-data-dir".to_string());
+    out.push(ANTIGRAVITY_APP_DATA_DIR.to_string());
+    out
+}
+
 /// Builds clean environment overrides for spawning official `antigravity acp` against an isolated account.
 #[must_use]
 pub fn build_acp_env(paths: &AccountPaths) -> BTreeMap<String, String> {
@@ -325,5 +363,57 @@ fn set_owner_only_dir(path: &Path) {
     #[cfg(not(unix))]
     {
         let _ = path;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{ANTIGRAVITY_APP_DATA_DIR, AccountPaths, rewrite_acp_args_for_account};
+
+    #[test]
+    fn rewrites_client_gemini_and_app_data_dir_flags_for_account_isolation() {
+        let paths = AccountPaths::new(Path::new("/tmp/accounts"), "secondary");
+        let forwarded = vec![
+            "--gemini-dir".to_string(),
+            "/home/user/.t3/userdata/providers/antigravity/abc".to_string(),
+            "--app-data-dir=antigravity-acp".to_string(),
+            "--log-file".to_string(),
+            "/tmp/t3.log".to_string(),
+            "--gemini_dir=/other".to_string(),
+            "--app_data_dir".to_string(),
+            "other-dir".to_string(),
+            "--sandbox".to_string(),
+        ];
+
+        let rewritten = rewrite_acp_args_for_account(&forwarded, &paths);
+        assert_eq!(
+            rewritten,
+            vec![
+                "--log-file",
+                "/tmp/t3.log",
+                "--sandbox",
+                "--gemini-dir",
+                "/tmp/accounts/secondary/gemini-home",
+                "--app-data-dir",
+                ANTIGRAVITY_APP_DATA_DIR,
+            ]
+        );
+    }
+
+    #[test]
+    fn injects_account_isolation_flags_when_client_passes_none() {
+        let paths = AccountPaths::new(Path::new("/tmp/accounts"), "primary");
+        let rewritten = rewrite_acp_args_for_account(&[], &paths);
+        assert_eq!(
+            rewritten,
+            vec![
+                "--gemini-dir",
+                "/tmp/accounts/primary/gemini-home",
+                "--app-data-dir",
+                ANTIGRAVITY_APP_DATA_DIR,
+            ]
+        );
     }
 }

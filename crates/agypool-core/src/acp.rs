@@ -186,6 +186,8 @@ pub fn classify_error_text(text: &str) -> Option<ObservedErrorSignal> {
         || lower.contains("sign in to antigravity")
         || lower.contains("authentication required")
         || lower.contains("verify your account to continue")
+        || lower.contains("eligibility check failed")
+        || lower.contains("not eligible for antigravity")
     {
         return Some(ObservedErrorSignal::AuthRequired {
             message: text.trim().to_string(),

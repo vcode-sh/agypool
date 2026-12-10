@@ -12,7 +12,9 @@ use agypool_core::config::AppConfig;
 use agypool_core::ipc::{IpcRequest, IpcResponse, ReportedErrorKind};
 use agypool_core::quota::ModelFamily;
 use agypool_core::runtime::resolve_antigravity_binary;
-use agypool_daemon::accounts::{AccountPaths, STRIPPED_ENV_KEYS, build_acp_env};
+use agypool_daemon::accounts::{
+    AccountPaths, STRIPPED_ENV_KEYS, build_acp_env, rewrite_acp_args_for_account,
+};
 use agypool_daemon::ipc::send_ipc_request;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -350,9 +352,10 @@ async fn ensure_worker_spawned(
             .join("usage-home"),
     };
 
+    let worker_args = rewrite_acp_args_for_account(ctx.forwarded_args, &paths);
     let mut cmd = Command::new(ctx.binary);
     cmd.arg("acp")
-        .args(ctx.forwarded_args)
+        .args(&worker_args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

@@ -7,8 +7,8 @@ use agypool_core::config::{AppConfig, expand_tilde};
 use agypool_core::ipc::{IpcRequest, IpcResponse};
 use agypool_core::runtime::resolve_antigravity_binary;
 use agypool_daemon::accounts::{
-    AccountPaths, STRIPPED_ENV_KEYS, build_acp_env, discover_and_sync_accounts,
-    discover_t3_antigravity_tokens, is_valid_account_id,
+    ANTIGRAVITY_APP_DATA_DIR, AccountPaths, STRIPPED_ENV_KEYS, build_acp_env,
+    discover_and_sync_accounts, discover_t3_antigravity_tokens, is_valid_account_id,
 };
 use agypool_daemon::ipc::send_ipc_request;
 use agypool_store::SqliteStore;
@@ -183,9 +183,13 @@ pub async fn account_add(
         return ExitCode::FAILURE;
     };
 
-    println!("Launching official `antigravity acp --login` inside isolated GEMINI_HOME...");
+    println!("Launching official `antigravity acp --login` inside isolated account directory...");
     let mut cmd = Command::new(&binary);
     cmd.arg("acp")
+        .arg("--gemini-dir")
+        .arg(&paths.gemini_home)
+        .arg("--app-data-dir")
+        .arg(ANTIGRAVITY_APP_DATA_DIR)
         .arg("--login")
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
@@ -504,6 +508,14 @@ pub async fn status(config: &AppConfig, raw_json: bool) -> ExitCode {
                             snap.account.enabled,
                             snap.token_present,
                         );
+                        if let Some(last_err) = &snap.account.last_error {
+                            for line in last_err.lines() {
+                                let trimmed = line.trim();
+                                if !trimmed.is_empty() {
+                                    println!("      error: {trimmed}");
+                                }
+                            }
+                        }
                         for b in snap.buckets {
                             let reset = b.resets_at_iso().unwrap_or_else(|| "-".to_string());
                             println!(

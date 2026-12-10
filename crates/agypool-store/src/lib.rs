@@ -255,10 +255,25 @@ impl SqliteStore {
             "INSERT INTO sessions (session_id, account_id, model_family, created_at_ms, last_used_at_ms)
              VALUES (?1, ?2, ?3, ?4, ?4)
              ON CONFLICT(session_id) DO UPDATE SET
-               last_used_at_ms = excluded.last_used_at_ms",
+               last_used_at_ms = excluded.last_used_at_ms,
+               model_family = CASE WHEN excluded.model_family = 'unknown'
+                                   THEN sessions.model_family
+                                   ELSE excluded.model_family END",
             params![session_id, account_id, family_str, now],
         )?;
         Ok(())
+    }
+
+    /// Recorded model family of a session (`gemini`, `third_party` or `unknown`).
+    pub fn session_model_family(&self, session_id: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT model_family FROM sessions WHERE session_id = ?1",
+                params![session_id],
+                |row| row.get(0),
+            )
+            .optional()?)
     }
 
     pub fn resolve_session(&self, session_id: &str) -> Result<Option<String>, StoreError> {
@@ -436,6 +451,25 @@ mod tests {
                 .expect("resolve")
                 .as_deref(),
             Some("secondary")
+        );
+
+        // T3 Code binds `unknown` on `session/new`, then reveals the model via
+        // `session/set_config_option`; the two binds can arrive in either order.
+        store
+            .bind_session("sess-t3", "primary", ModelFamily::Unknown)
+            .expect("bind unknown");
+        store
+            .bind_session("sess-t3", "primary", ModelFamily::ThirdParty)
+            .expect("upgrade family");
+        store
+            .bind_session("sess-t3", "primary", ModelFamily::Unknown)
+            .expect("late unknown bind");
+        assert_eq!(
+            store
+                .session_model_family("sess-t3")
+                .expect("family")
+                .as_deref(),
+            Some("third_party")
         );
 
         let buckets = vec![QuotaBucket {

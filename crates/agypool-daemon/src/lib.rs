@@ -256,7 +256,12 @@ impl DaemonState {
             };
         };
         match store.bind_session(session_id, account_id, family) {
-            Ok(()) => IpcResponse::Ok,
+            Ok(()) => {
+                if family != ModelFamily::Unknown {
+                    info!(session_id, account_id, model_family = ?family, "session model recorded");
+                }
+                IpcResponse::Ok
+            }
             Err(e) => IpcResponse::Error {
                 message: format!("failed to bind session: {e}"),
             },

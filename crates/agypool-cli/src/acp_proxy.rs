@@ -307,15 +307,52 @@ async fn handle_client_frame(
             let target_acc = session_id
                 .and_then(|sid| guard.session_owners.get(sid).cloned())
                 .or_else(|| guard.active_account.clone());
-            if let Some(acc) = target_acc
-                && let Some(worker) = guard.workers.get_mut(&acc)
+            if let Some(acc) = target_acc.as_ref()
+                && let Some(worker) = guard.workers.get_mut(acc)
             {
                 write_line(&mut worker.stdin, raw_line).await?;
             }
+            drop(guard);
+            record_model_selection(ctx.socket_path, peek, target_acc);
         }
     }
 
     Ok(())
+}
+
+/// Records the real model family once the client picks a model for a session.
+///
+/// T3 Code never names the model in `session/new`; it follows up with
+/// `session/set_config_option {configId: "model"}` a few milliseconds later. Without this the
+/// daemon would only ever see `unknown`.
+fn record_model_selection(
+    socket_path: &Path,
+    peek: &EnvelopePeek<'_>,
+    owner_account: Option<String>,
+) {
+    let Some((session_id, model)) = peek.model_selection() else {
+        return;
+    };
+    let family = ModelFamily::from_model_slug(&model);
+    let Some(account_id) = owner_account else {
+        return;
+    };
+    if family == ModelFamily::Unknown {
+        return;
+    }
+    let sock = socket_path.to_path_buf();
+    let session_id = session_id.to_string();
+    tokio::spawn(async move {
+        let _ = send_ipc_request(
+            &sock,
+            &IpcRequest::BindSession {
+                session_id,
+                account_id,
+                model_family: family,
+            },
+        )
+        .await;
+    });
 }
 
 #[allow(clippy::too_many_lines)]
@@ -526,9 +563,16 @@ async fn inspect_child_stdout_frame(
             let mut guard = state.lock().await;
             guard.pending_session_creates.remove(&id_key)
         };
-        if let Some((owner_acc, family)) = maybe_create
+        if let Some((owner_acc, requested_family)) = maybe_create
             && let Some(sid) = peek.result_session_id()
         {
+            // T3 Code omits the model in `session/new`; the default model only shows up here.
+            let family = if requested_family == ModelFamily::Unknown {
+                peek.result_current_model()
+                    .map_or(ModelFamily::Unknown, |m| ModelFamily::from_model_slug(&m))
+            } else {
+                requested_family
+            };
             let sid_owned = sid.to_string();
             {
                 let mut guard = state.lock().await;
@@ -536,18 +580,18 @@ async fn inspect_child_stdout_frame(
                     .session_owners
                     .insert(sid_owned.clone(), owner_acc.clone());
             }
-            let sock = socket_path.to_path_buf();
-            tokio::spawn(async move {
-                let _ = send_ipc_request(
-                    &sock,
-                    &IpcRequest::BindSession {
-                        session_id: sid_owned,
-                        account_id: owner_acc,
-                        model_family: family,
-                    },
-                )
-                .await;
-            });
+            // Awaited (not spawned) so this bind lands before the client sees the response and
+            // sends `session/set_config_option`; otherwise the inferred default model could
+            // overwrite the model the user actually picked.
+            let _ = send_ipc_request(
+                socket_path,
+                &IpcRequest::BindSession {
+                    session_id: sid_owned,
+                    account_id: owner_acc,
+                    model_family: family,
+                },
+            )
+            .await;
         }
     }
 

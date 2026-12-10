@@ -297,6 +297,23 @@ weight = 1
         }
     }
 
+    async fn wait_for_session_family(&self, session_id: &str, expected: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let family = agypool_store::SqliteStore::open(&self.root.join("state.sqlite"))
+                .ok()
+                .and_then(|store| store.session_model_family(session_id).ok().flatten());
+            if family.as_deref() == Some(expected) {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for session `{session_id}` model family `{expected}` (got {family:?})"
+            );
+            sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     async fn wait_for_session_binding(&self, session_id: &str, expected_account: &str) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
@@ -543,6 +560,18 @@ async fn assert_round_robin_sessions(harness: &TestHarness) -> (String, String) 
         sess2.starts_with("sess-acc2-"),
         "expected acc2 session, got {sess2}"
     );
+
+    // T3 Code picks the model only after `session/new`, via `session/set_config_option`.
+    let set_model = client
+        .rpc(&json!({
+            "jsonrpc": "2.0",
+            "id": 30,
+            "method": "session/set_config_option",
+            "params": { "sessionId": sess2, "configId": "model", "value": "claude-opus-5-5" }
+        }))
+        .await;
+    assert_eq!(set_model["result"]["account"], "acc2");
+    harness.wait_for_session_family(&sess2, "third_party").await;
 
     let prompt1 = client
         .rpc(&json!({

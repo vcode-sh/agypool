@@ -115,10 +115,19 @@ fn is_eligible(
     if !candidate.account.is_available(now_ms) {
         return false;
     }
-    !candidate.buckets.iter().any(|bucket| {
-        let relevant = !model_family_aware || family.matches_bucket_id(&bucket.id);
-        relevant && bucket.is_exhausted(now_ms)
-    })
+    let family_usable = |f: ModelFamily| {
+        !candidate.buckets.iter().any(|bucket| {
+            let relevant = !model_family_aware || f.matches_bucket_id(&bucket.id);
+            relevant && bucket.is_exhausted(now_ms)
+        })
+    };
+    // Clients such as T3 Code pick the model only after `session/new`, so the family is usually
+    // unknown at routing time. Keep the account while at least one family can still serve it.
+    if model_family_aware && family == ModelFamily::Unknown {
+        family_usable(ModelFamily::Gemini) || family_usable(ModelFamily::ThirdParty)
+    } else {
+        family_usable(family)
+    }
 }
 
 fn soonest_reset_ms(
@@ -321,5 +330,37 @@ mod tests {
             picks.push(sel.account_id);
         }
         assert_eq!(picks, vec!["ultra", "ultra", "ultra", "pro"]);
+    }
+
+    #[test]
+    fn unknown_family_keeps_account_while_any_family_has_quota() {
+        // T3 Code opens `session/new` without a model, so routing sees `Unknown`.
+        // An account whose Claude/GPT (3p) quota is exhausted must still take new
+        // sessions while its Gemini quota is fine, and vice versa.
+        let a1 = make_account("acc1", 10);
+        let bucket = |id: &str, remaining: f64| QuotaBucket {
+            id: id.to_string(),
+            group_name: String::new(),
+            window_kind: "5h".to_string(),
+            remaining_fraction: remaining,
+            resets_at_ms: Some(5000),
+        };
+        let pick = |buckets: &[QuotaBucket]| {
+            select_account(
+                &[Candidate {
+                    account: &a1,
+                    buckets,
+                }],
+                RoutingStrategy::RoundRobin,
+                ModelFamily::Unknown,
+                true,
+                0,
+                1000,
+            )
+        };
+
+        assert!(pick(&[bucket("gemini-5h", 0.8), bucket("3p-5h", 0.0)]).is_some());
+        assert!(pick(&[bucket("gemini-5h", 0.0), bucket("3p-5h", 0.8)]).is_some());
+        assert!(pick(&[bucket("gemini-5h", 0.0), bucket("3p-5h", 0.0)]).is_none());
     }
 }

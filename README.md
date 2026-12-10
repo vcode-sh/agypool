@@ -72,7 +72,7 @@ See [`todo/04-plan.md`](./todo/04-plan.md) for the full breakdown.
    agypool status
    agypool service install --dry-run   # drop --dry-run to install ~/.config/systemd/user/agypoold.service
    ```
-   Operational CLI helpers: `agypool reload` (live config reload without restart), `agypool account clear-cooldown <id>`, `agypool clear-tos-pause`, `agypool refresh`.
+   Operational CLI helpers: `agypool reload` (live config reload without restart), `agypool account clear-cooldown <id>`, `agypool clear-tos-pause`, `agypool refresh`, `agypool sessions` (which account, model and reasoning level each recent chat used).
 4. Connect T3 Code:
    - **Settings → Providers → Antigravity → Binary path**: `~/.local/share/agypool/bin/antigravity` — the shim `agypool doctor --fix` creates. T3 Code only accepts a binary named `agy` or `antigravity`, so pointing it at `~/.local/bin/agypool` fails with *"The custom Antigravity executable is missing or not executable, or it is not the agy CLI."*
    - **Settings → Providers → Antigravity → Environment variables**: add the `ANTIGRAVITY_DATA_DIR=...` line printed by `agypool t3-env` (so T3 Code's **Usage** tab counts 100% of tokens/costs across all accounts)

@@ -313,33 +313,32 @@ async fn handle_client_frame(
                 write_line(&mut worker.stdin, raw_line).await?;
             }
             drop(guard);
-            record_model_selection(ctx.socket_path, peek, target_acc);
+            record_session_config(ctx.socket_path, peek, target_acc);
         }
     }
 
     Ok(())
 }
 
-/// Records the real model family once the client picks a model for a session.
+/// Records the model and reasoning level once the client picks them for a session.
 ///
 /// T3 Code never names the model in `session/new`; it follows up with
-/// `session/set_config_option {configId: "model"}` a few milliseconds later. Without this the
-/// daemon would only ever see `unknown`.
-fn record_model_selection(
+/// `session/set_config_option {configId: "model" | "thought_level"}` a few milliseconds later.
+fn record_session_config(
     socket_path: &Path,
     peek: &EnvelopePeek<'_>,
     owner_account: Option<String>,
 ) {
-    let Some((session_id, model)) = peek.model_selection() else {
+    let Some((session_id, change)) = peek.session_config_change() else {
         return;
     };
-    let family = ModelFamily::from_model_slug(&model);
     let Some(account_id) = owner_account else {
         return;
     };
-    if family == ModelFamily::Unknown {
-        return;
-    }
+    let model_family = change
+        .model
+        .as_deref()
+        .map_or(ModelFamily::Unknown, ModelFamily::from_model_slug);
     let sock = socket_path.to_path_buf();
     let session_id = session_id.to_string();
     tokio::spawn(async move {
@@ -348,7 +347,9 @@ fn record_model_selection(
             &IpcRequest::BindSession {
                 session_id,
                 account_id,
-                model_family: family,
+                model_family,
+                model: change.model,
+                thought_level: change.thought_level,
             },
         )
         .await;
@@ -566,10 +567,13 @@ async fn inspect_child_stdout_frame(
         if let Some((owner_acc, requested_family)) = maybe_create
             && let Some(sid) = peek.result_session_id()
         {
-            // T3 Code omits the model in `session/new`; the default model only shows up here.
+            // T3 Code omits the model in `session/new`; the defaults only show up here.
+            let defaults = peek.result_session_config();
             let family = if requested_family == ModelFamily::Unknown {
-                peek.result_current_model()
-                    .map_or(ModelFamily::Unknown, |m| ModelFamily::from_model_slug(&m))
+                defaults
+                    .model
+                    .as_deref()
+                    .map_or(ModelFamily::Unknown, ModelFamily::from_model_slug)
             } else {
                 requested_family
             };
@@ -589,6 +593,8 @@ async fn inspect_child_stdout_frame(
                     session_id: sid_owned,
                     account_id: owner_acc,
                     model_family: family,
+                    model: defaults.model,
+                    thought_level: defaults.thought_level,
                 },
             )
             .await;

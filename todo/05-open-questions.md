@@ -12,12 +12,16 @@
 3. **[Resolved] Default Routing Strategy**:
    - Implemented all 5 first-class strategies (`round-robin`, `weighted-round-robin`, `soonest-reset-first`, `most-remaining`, `fill-first`); `round-robin` is the default in `config.example.toml`.
 
+4. **[Resolved] T3 Code usage probe reaches `agypool usage --json`**:
+   - Observed live on 2026-12-10: T3 Code runs `<binary> usage --json` through the shim, with `HOME` set to its own private `usage-home`.
+   - That `HOME` override is why agypool now resolves its paths from the real user home (`getpwuid`, or `AGYPOOL_HOME`) instead of `$HOME`.
+
+5. **[Resolved] How T3 Code selects models**:
+   - T3 Code sends `session/new` without a model, then `session/set_config_option` with `configId: "model"` and/or `configId: "thought_level"` a few milliseconds later, and only for non-default choices. The default appears in the `session/new` result's `configOptions`.
+   - Consequence: the account must be chosen before the model is known. agypool records the real model afterwards and keeps an account routable while either family still has quota. Moving a fresh session to another account after a model switch would need session-id aliasing; deferred.
+
 ## Still Open
 
-4. **[Open] T3 Code `fs.exists(tokenPath)` Gate in `antigravityUsageLimits.ts`**:
-   - Research shows `antigravityUsageLimits.ts` only short-circuits to `SIGN_IN_MESSAGE` when `!hasToken && authMethod !== "oauth-personal"`, so `oauth-personal` should still invoke `agypool usage --json`.
-   - **Action needed**: verify empirically during Phase 1 live testing on a real T3 Code instance with 2 signed-in accounts.
-
-5. **[Open] Mid-Session Quota Exhaustion Handling (Phase 2)**:
+6. **[Open] Mid-Session Quota Exhaustion Handling (Phase 2)**:
    - Phase 1 default (implemented): mark the account exhausted in the daemon immediately so all subsequent new sessions route to healthy accounts, while returning the authentic upstream ACP error on the active turn (zero hidden prompt mutation).
    - **Action needed**: decide in Phase 2 whether an opt-in `mid_session_handoff` mode is worth maintaining or better left to T3 Code's native portable handoff.

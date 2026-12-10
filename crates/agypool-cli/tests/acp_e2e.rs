@@ -572,6 +572,14 @@ async fn assert_round_robin_sessions(harness: &TestHarness) -> (String, String) 
         .await;
     assert_eq!(set_model["result"]["account"], "acc2");
     harness.wait_for_session_family(&sess2, "third_party").await;
+    let recorded = agypool_store::SqliteStore::open(&harness.root.join("state.sqlite"))
+        .expect("open state db")
+        .list_sessions(10)
+        .expect("list sessions")
+        .into_iter()
+        .find(|r| r.session_id == sess2)
+        .expect("session row");
+    assert_eq!(recorded.model.as_deref(), Some("claude-opus-5-5"));
 
     let prompt1 = client
         .rpc(&json!({

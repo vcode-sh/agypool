@@ -82,6 +82,22 @@ struct ParamsModelSelectionPeek<'a> {
 
 /// ACP `configOptions` id Antigravity uses for its model selector.
 pub const MODEL_CONFIG_ID: &str = "model";
+/// ACP `configOptions` id Antigravity uses for its reasoning level (`low` .. `xhigh`).
+pub const THOUGHT_LEVEL_CONFIG_ID: &str = "thought_level";
+
+/// Model choice of an ACP session as far as `agypool` has observed it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionConfig {
+    pub model: Option<String>,
+    pub thought_level: Option<String>,
+}
+
+impl SessionConfig {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.model.is_none() && self.thought_level.is_none()
+    }
+}
 
 #[derive(Debug, Deserialize)]
 struct ResultConfigOptionsPeek<'a> {
@@ -134,42 +150,58 @@ impl<'a> EnvelopePeek<'a> {
             .or_else(|| peek.meta.and_then(|m| m.model))
     }
 
-    /// Returns `(session_id, model_id)` when this client frame switches a session's model.
+    /// Returns `(session_id, change)` when this client frame changes a session's model or
+    /// reasoning level.
     ///
-    /// ACP clients pick the model *after* `session/new`: T3 Code sends
-    /// `session/set_config_option {configId: "model", value}`; older clients send
-    /// `session/set_model {modelId}`.
+    /// ACP clients pick these *after* `session/new`: T3 Code sends
+    /// `session/set_config_option {configId: "model" | "thought_level", value}`; older clients
+    /// send `session/set_model {modelId}`.
     #[must_use]
-    pub fn model_selection(&self) -> Option<(&'a str, String)> {
+    pub fn session_config_change(&self) -> Option<(&'a str, SessionConfig)> {
         let method = self.method?;
         if method != "session/set_config_option" && method != "session/set_model" {
             return None;
         }
         let peek: ParamsModelSelectionPeek<'a> = serde_json::from_str(self.params?.get()).ok()?;
         let session_id = peek.session_id?;
-        let model = if method == "session/set_model" {
-            peek.model_id?.to_string()
+        let mut change = SessionConfig::default();
+        if method == "session/set_model" {
+            change.model = Some(peek.model_id?.to_string());
         } else {
-            if peek.config_id? != MODEL_CONFIG_ID {
-                return None;
+            let value = serde_json::from_str::<String>(peek.value?.get()).ok()?;
+            match peek.config_id? {
+                MODEL_CONFIG_ID => change.model = Some(value),
+                THOUGHT_LEVEL_CONFIG_ID => change.thought_level = Some(value),
+                _ => return None,
             }
-            serde_json::from_str::<String>(peek.value?.get()).ok()?
-        };
-        Some((session_id, model))
+        }
+        Some((session_id, change))
     }
 
-    /// Current model advertised in a `session/new` (or resume) result's `configOptions`.
+    /// Model and reasoning level advertised in a `session/new` (or resume) result.
     ///
-    /// Clients only send `set_config_option` when the user picks a non-default model, so the
-    /// default model is visible only here.
+    /// Clients only send `set_config_option` for non-default choices, so the defaults are visible
+    /// only here.
     #[must_use]
-    pub fn result_current_model(&self) -> Option<String> {
-        let peek: ResultConfigOptionsPeek<'a> = serde_json::from_str(self.result?.get()).ok()?;
-        let option = peek
-            .config_options?
-            .into_iter()
-            .find(|o| o.id == Some(MODEL_CONFIG_ID))?;
-        serde_json::from_str::<String>(option.current_value?.get()).ok()
+    pub fn result_session_config(&self) -> SessionConfig {
+        let Some(options) = self
+            .result
+            .and_then(|r| serde_json::from_str::<ResultConfigOptionsPeek<'a>>(r.get()).ok())
+            .and_then(|p| p.config_options)
+        else {
+            return SessionConfig::default();
+        };
+        let value_of = |id: &str| {
+            options
+                .iter()
+                .find(|o| o.id == Some(id))
+                .and_then(|o| o.current_value)
+                .and_then(|v| serde_json::from_str::<String>(v.get()).ok())
+        };
+        SessionConfig {
+            model: value_of(MODEL_CONFIG_ID),
+            thought_level: value_of(THOUGHT_LEVEL_CONFIG_ID),
+        }
     }
 
     #[must_use]
@@ -267,7 +299,7 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        AcpMethodKind, EnvelopePeek, ObservedErrorSignal, classify_error_text,
+        AcpMethodKind, EnvelopePeek, ObservedErrorSignal, SessionConfig, classify_error_text,
         extract_param_session_id, extract_result_session_id, is_fast_passthrough_notification,
     };
 
@@ -346,44 +378,72 @@ mod tests {
     }
 
     #[test]
-    fn extracts_model_selection_from_config_option_and_set_model() {
+    fn extracts_session_config_changes() {
         let cfg = r#"{"jsonrpc":"2.0","id":7,"method":"session/set_config_option","params":{"sessionId":"s1","configId":"model","value":"claude-opus-5-5"}}"#;
-        let peek = EnvelopePeek::parse(cfg).unwrap();
         assert_eq!(
-            peek.model_selection(),
-            Some(("s1", "claude-opus-5-5".to_string()))
+            EnvelopePeek::parse(cfg).unwrap().session_config_change(),
+            Some((
+                "s1",
+                SessionConfig {
+                    model: Some("claude-opus-5-5".into()),
+                    thought_level: None
+                }
+            ))
         );
 
-        let thought = r#"{"jsonrpc":"2.0","id":8,"method":"session/set_config_option","params":{"sessionId":"s1","configId":"thought_level","value":"medium"}}"#;
+        let thought = r#"{"jsonrpc":"2.0","id":8,"method":"session/set_config_option","params":{"sessionId":"s1","configId":"thought_level","value":"low"}}"#;
         assert_eq!(
-            EnvelopePeek::parse(thought).unwrap().model_selection(),
+            EnvelopePeek::parse(thought)
+                .unwrap()
+                .session_config_change(),
+            Some((
+                "s1",
+                SessionConfig {
+                    model: None,
+                    thought_level: Some("low".into())
+                }
+            ))
+        );
+
+        let mode = r#"{"jsonrpc":"2.0","id":9,"method":"session/set_config_option","params":{"sessionId":"s1","configId":"mode","value":"plan"}}"#;
+        assert_eq!(
+            EnvelopePeek::parse(mode).unwrap().session_config_change(),
             None
         );
 
-        let legacy = r#"{"jsonrpc":"2.0","id":9,"method":"session/set_model","params":{"sessionId":"s2","modelId":"gemini-4-carbon"}}"#;
+        let legacy = r#"{"jsonrpc":"2.0","id":10,"method":"session/set_model","params":{"sessionId":"s2","modelId":"gemini-4-carbon"}}"#;
         assert_eq!(
-            EnvelopePeek::parse(legacy).unwrap().model_selection(),
-            Some(("s2", "gemini-4-carbon".to_string()))
+            EnvelopePeek::parse(legacy).unwrap().session_config_change(),
+            Some((
+                "s2",
+                SessionConfig {
+                    model: Some("gemini-4-carbon".into()),
+                    thought_level: None
+                }
+            ))
         );
 
-        let prompt = r#"{"jsonrpc":"2.0","id":10,"method":"session/prompt","params":{"sessionId":"s1","prompt":[]}}"#;
-        assert_eq!(EnvelopePeek::parse(prompt).unwrap().model_selection(), None);
+        let prompt = r#"{"jsonrpc":"2.0","id":11,"method":"session/prompt","params":{"sessionId":"s1","prompt":[]}}"#;
+        assert_eq!(
+            EnvelopePeek::parse(prompt).unwrap().session_config_change(),
+            None
+        );
     }
 
     #[test]
-    fn reads_default_model_from_session_new_result() {
+    fn reads_default_session_config_from_session_new_result() {
         let raw = r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","configOptions":[{"id":"thought_level","currentValue":"high"},{"id":"model","currentValue":"gemini-4-neon","options":[]}]}}"#;
         assert_eq!(
-            EnvelopePeek::parse(raw)
-                .unwrap()
-                .result_current_model()
-                .as_deref(),
-            Some("gemini-4-neon")
+            EnvelopePeek::parse(raw).unwrap().result_session_config(),
+            SessionConfig {
+                model: Some("gemini-4-neon".into()),
+                thought_level: Some("high".into())
+            }
         );
         let bare = r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}}"#;
         assert_eq!(
-            EnvelopePeek::parse(bare).unwrap().result_current_model(),
-            None
+            EnvelopePeek::parse(bare).unwrap().result_session_config(),
+            SessionConfig::default()
         );
     }
 }

@@ -21,6 +21,32 @@ pub enum StoreError {
     Sqlite(#[from] rusqlite::Error),
 }
 
+/// One row of the `sessions` table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRecord {
+    pub session_id: String,
+    pub account_id: String,
+    pub model_family: String,
+    pub model: Option<String>,
+    pub thought_level: Option<String>,
+    pub created_at_ms: i64,
+    pub last_used_at_ms: i64,
+}
+
+/// Adds columns introduced after the first release to databases created by older builds.
+fn migrate(conn: &Connection) -> Result<(), StoreError> {
+    let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('sessions')")?;
+    let columns: Vec<String> = stmt
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    for column in ["model", "thought_level"] {
+        if !columns.iter().any(|c| c == column) {
+            conn.execute_batch(&format!("ALTER TABLE sessions ADD COLUMN {column} TEXT"))?;
+        }
+    }
+    Ok(())
+}
+
 const SCHEMA_SQL: &str = r"
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
@@ -43,6 +69,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,
     account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
     model_family TEXT NOT NULL DEFAULT 'unknown',
+    model TEXT,
+    thought_level TEXT,
     created_at_ms INTEGER NOT NULL,
     last_used_at_ms INTEGER NOT NULL
 );
@@ -83,6 +111,7 @@ impl SqliteStore {
         let conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA_SQL)?;
+        migrate(&conn)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -239,11 +268,17 @@ impl SqliteStore {
         Ok(changed > 0)
     }
 
+    /// Binds `session_id` to `account_id`, or refreshes an existing binding.
+    ///
+    /// Model details only ever get more specific: an `unknown` family or a missing
+    /// model / thought level never overwrites a value recorded earlier.
     pub fn bind_session(
         &self,
         session_id: &str,
         account_id: &str,
         family: ModelFamily,
+        model: Option<&str>,
+        thought_level: Option<&str>,
     ) -> Result<(), StoreError> {
         let now = Utc::now().timestamp_millis();
         let family_str = match family {
@@ -252,16 +287,47 @@ impl SqliteStore {
             ModelFamily::Unknown => "unknown",
         };
         self.conn.execute(
-            "INSERT INTO sessions (session_id, account_id, model_family, created_at_ms, last_used_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?4)
+            "INSERT INTO sessions (session_id, account_id, model_family, model, thought_level,
+                                   created_at_ms, last_used_at_ms)
+             VALUES (?1, ?2, ?3, ?5, ?6, ?4, ?4)
              ON CONFLICT(session_id) DO UPDATE SET
                last_used_at_ms = excluded.last_used_at_ms,
                model_family = CASE WHEN excluded.model_family = 'unknown'
                                    THEN sessions.model_family
-                                   ELSE excluded.model_family END",
-            params![session_id, account_id, family_str, now],
+                                   ELSE excluded.model_family END,
+               model = COALESCE(excluded.model, sessions.model),
+               thought_level = COALESCE(excluded.thought_level, sessions.thought_level)",
+            params![
+                session_id,
+                account_id,
+                family_str,
+                now,
+                model,
+                thought_level
+            ],
         )?;
         Ok(())
+    }
+
+    /// Most recent sessions, newest first.
+    pub fn list_sessions(&self, limit: usize) -> Result<Vec<SessionRecord>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT session_id, account_id, model_family, model, thought_level,
+                    created_at_ms, last_used_at_ms
+             FROM sessions ORDER BY created_at_ms DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
+            Ok(SessionRecord {
+                session_id: row.get(0)?,
+                account_id: row.get(1)?,
+                model_family: row.get(2)?,
+                model: row.get(3)?,
+                thought_level: row.get(4)?,
+                created_at_ms: row.get(5)?,
+                last_used_at_ms: row.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Recorded model family of a session (`gemini`, `third_party` or `unknown`).
@@ -443,7 +509,7 @@ mod tests {
             .expect("ensure secondary");
 
         store
-            .bind_session("sess-abc", "secondary", ModelFamily::Gemini)
+            .bind_session("sess-abc", "secondary", ModelFamily::Gemini, None, None)
             .expect("bind");
         assert_eq!(
             store
@@ -456,13 +522,13 @@ mod tests {
         // T3 Code binds `unknown` on `session/new`, then reveals the model via
         // `session/set_config_option`; the two binds can arrive in either order.
         store
-            .bind_session("sess-t3", "primary", ModelFamily::Unknown)
+            .bind_session("sess-t3", "primary", ModelFamily::Unknown, None, None)
             .expect("bind unknown");
         store
-            .bind_session("sess-t3", "primary", ModelFamily::ThirdParty)
+            .bind_session("sess-t3", "primary", ModelFamily::ThirdParty, None, None)
             .expect("upgrade family");
         store
-            .bind_session("sess-t3", "primary", ModelFamily::Unknown)
+            .bind_session("sess-t3", "primary", ModelFamily::Unknown, None, None)
             .expect("late unknown bind");
         assert_eq!(
             store
@@ -471,6 +537,44 @@ mod tests {
                 .as_deref(),
             Some("third_party")
         );
+
+        // Model and reasoning level: defaults first, then the user's explicit picks.
+        store
+            .bind_session(
+                "sess-cfg",
+                "primary",
+                ModelFamily::Gemini,
+                Some("gemini-4-neon"),
+                Some("high"),
+            )
+            .expect("defaults");
+        store
+            .bind_session(
+                "sess-cfg",
+                "primary",
+                ModelFamily::Unknown,
+                None,
+                Some("low"),
+            )
+            .expect("thought level only");
+        store
+            .bind_session(
+                "sess-cfg",
+                "primary",
+                ModelFamily::Gemini,
+                Some("gemini-4-carbon"),
+                None,
+            )
+            .expect("model only");
+        let row = store
+            .list_sessions(10)
+            .expect("list")
+            .into_iter()
+            .find(|r| r.session_id == "sess-cfg")
+            .expect("row");
+        assert_eq!(row.model_family, "gemini");
+        assert_eq!(row.model.as_deref(), Some("gemini-4-carbon"));
+        assert_eq!(row.thought_level.as_deref(), Some("low"));
 
         let buckets = vec![QuotaBucket {
             id: "gemini-5h".to_string(),
@@ -491,5 +595,33 @@ mod tests {
         let sec = store.get_account("secondary").expect("get").expect("some");
         assert!(!sec.enabled);
         assert_eq!(sec.status, AccountStatus::TosDisabled);
+    }
+
+    #[test]
+    fn migrates_sessions_table_from_older_builds() {
+        let dir =
+            std::env::temp_dir().join(format!("agypool-store-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("state.sqlite");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE accounts (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+                 CREATE TABLE sessions (
+                    session_id TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL,
+                    model_family TEXT NOT NULL DEFAULT 'unknown',
+                    created_at_ms INTEGER NOT NULL,
+                    last_used_at_ms INTEGER NOT NULL);
+                 INSERT INTO sessions VALUES ('old', 'primary', 'gemini', 1, 1);",
+            )
+            .unwrap();
+        }
+        let store = SqliteStore::open(&path).expect("open migrates");
+        let rows = store.list_sessions(5).expect("list after migration");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].model, None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

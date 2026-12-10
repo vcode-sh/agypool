@@ -49,11 +49,22 @@
   - Passively detect quota/429, auth expiry, and structured `TOS_VIOLATION` errors and report to daemon
   - Clean child teardown via `kill_on_drop(true)` on stdin EOF
 - [x] Auto-start `agypool daemon` seamlessly if Unix socket is not yet listening
+- [x] Record each session's model, reasoning level (`thought_level`) and model family: defaults from the `session/new` result, explicit picks from `session/set_config_option` / `session/set_model` (T3 Code never names the model in `session/new`)
+- [x] Route sessions with an unknown model family to any account that still has quota in at least one family
 
 ### 1.5 Diagnostics & Verification
 - [x] Implement `agypool doctor` & `agypool doctor --fix` (checks binary resolution, `antigravity` version, account token isolation & symlink repair, daemon socket, HTTP quota endpoint)
 - [x] Automated end-to-end test suite (`crates/agypool-cli/tests/acp_e2e.rs`) exercising real `agypool` binary, daemon, mock `antigravity`, round-robin, cross-account `session/resume`, `usage --json`, and `/t3/usage-limits`
-- [ ] Live verification inside T3 Code desktop/web with 2 real signed-in Google AI Ultra accounts
+- [x] `antigravity`-named shim (`~/.local/share/agypool/bin/antigravity`) created by `doctor --fix` / `service install`, because T3 Code only accepts a custom binary named `agy` or `antigravity`
+- [x] Anchor every agypool path to the real user home (`getpwuid`, override `AGYPOOL_HOME`), because T3 Code runs its usage probe with a private `HOME`; never accept the Electron desktop IDE as the official CLI
+- [x] `agypool sessions`: newest sessions with account, model family, model and reasoning level
+- [ ] Live verification inside T3 Code with 2 real signed-in accounts:
+  - [x] T3 Code accepts the shim; models load; new threads alternate across both accounts (`round-robin`)
+  - [x] Daemon polls both accounts; `GET /t3/usage-limits` returns both; T3 Code's usage probe reaches the daemon through the shim
+  - [x] Model, reasoning level and family recorded for Gemini Neon/Carbon/Hydrogen and Claude Opus/Sonnet sessions
+  - [ ] Follow-up message in an existing thread (`session/resume` after T3 Code restarts the runtime) returns to the owning account
+  - [ ] **Usage → Limits** shows separate bars per account; **Usage** tab counts tokens from both accounts (`ANTIGRAVITY_DATA_DIR`)
+  - [ ] Quota exhaustion on one account moves new threads to the other (observed live, not only in tests)
 
 ---
 

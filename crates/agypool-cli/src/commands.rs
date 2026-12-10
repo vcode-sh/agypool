@@ -449,6 +449,45 @@ pub fn account_remove(config: &AppConfig, id: &str, purge: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `agypool sessions`: newest sessions with their account, model and reasoning level.
+pub fn sessions(config: &AppConfig, limit: usize) -> ExitCode {
+    let rows = match SqliteStore::open(&config.state_db_path()).and_then(|s| s.list_sessions(limit))
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            eprintln!("agypool sessions: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if rows.is_empty() {
+        println!("No sessions recorded yet.");
+        return ExitCode::SUCCESS;
+    }
+    println!(
+        "{:<19}  {:<12}  {:<11}  {:<28}  {:<9}  SESSION",
+        "CREATED", "ACCOUNT", "FAMILY", "MODEL", "REASONING"
+    );
+    for row in rows {
+        let created = chrono::DateTime::from_timestamp_millis(row.created_at_ms).map_or_else(
+            || "-".to_string(),
+            |t| {
+                t.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M:%S")
+                    .to_string()
+            },
+        );
+        println!(
+            "{created:<19}  {:<12}  {:<11}  {:<28}  {:<9}  {}",
+            row.account_id,
+            row.model_family,
+            row.model.as_deref().unwrap_or("-"),
+            row.thought_level.as_deref().unwrap_or("-"),
+            row.session_id
+        );
+    }
+    ExitCode::SUCCESS
+}
+
 pub fn print_t3_env(config: &AppConfig) -> ExitCode {
     let store = match SqliteStore::open(&config.state_db_path()) {
         Ok(s) => s,

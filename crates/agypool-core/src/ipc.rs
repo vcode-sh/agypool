@@ -23,6 +23,12 @@ pub enum IpcRequest {
         account_id: String,
         #[serde(default)]
         model_family: ModelFamily,
+        /// Exact model id (e.g. `gemini-4-carbon`), when observed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// Reasoning level (`low`, `medium`, `high`, `xhigh`), when observed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thought_level: Option<String>,
     },
     /// Report a passively observed upstream error (quota exhausted, TOS violation, auth required).
     ReportError {

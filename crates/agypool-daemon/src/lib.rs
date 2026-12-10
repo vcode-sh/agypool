@@ -111,7 +111,15 @@ impl DaemonState {
                 session_id,
                 account_id,
                 model_family,
-            } => self.handle_bind_session(&session_id, &account_id, model_family),
+                model,
+                thought_level,
+            } => self.handle_bind_session(
+                &session_id,
+                &account_id,
+                model_family,
+                model.as_deref(),
+                thought_level.as_deref(),
+            ),
             IpcRequest::ReportError {
                 account_id,
                 kind,
@@ -249,16 +257,25 @@ impl DaemonState {
         session_id: &str,
         account_id: &str,
         family: ModelFamily,
+        model: Option<&str>,
+        thought_level: Option<&str>,
     ) -> IpcResponse {
         let Ok(store) = self.store.lock() else {
             return IpcResponse::Error {
                 message: "daemon store lock poisoned".to_string(),
             };
         };
-        match store.bind_session(session_id, account_id, family) {
+        match store.bind_session(session_id, account_id, family, model, thought_level) {
             Ok(()) => {
-                if family != ModelFamily::Unknown {
-                    info!(session_id, account_id, model_family = ?family, "session model recorded");
+                if family != ModelFamily::Unknown || model.is_some() || thought_level.is_some() {
+                    info!(
+                        session_id,
+                        account_id,
+                        model_family = ?family,
+                        model = model.unwrap_or("-"),
+                        thought_level = thought_level.unwrap_or("-"),
+                        "session model recorded"
+                    );
                 }
                 IpcResponse::Ok
             }

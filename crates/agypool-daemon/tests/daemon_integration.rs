@@ -101,6 +101,8 @@ async fn round_robin_session_affinity_and_t3_http_quota() {
                 session_id: "sess-xyz".to_string(),
                 account_id: "acc2".to_string(),
                 model_family: ModelFamily::Gemini,
+                model: Some("gemini-4-carbon".to_string()),
+                thought_level: Some("low".to_string()),
             })
             .await,
         IpcResponse::Ok

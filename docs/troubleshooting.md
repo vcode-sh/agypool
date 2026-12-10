@@ -7,6 +7,8 @@ agypool doctor --fix
 agypool status
 ```
 
+`doctor` also reads T3 Code's settings (it never changes them). Its `[t3]` lines flag a Binary path T3 Code rejects, a missing, duplicated or outdated `ANTIGRAVITY_DATA_DIR`, and a missing limits source.
+
 ## T3 Code says "not the agy CLI"
 
 The Binary path must end in `antigravity`, not `agypool`. Use the path from `agypool doctor --fix` (normally `~/.local/share/agypool/bin/antigravity`). See [T3 Code setup](./t3-code.md#1-point-t3-code-at-agypool).

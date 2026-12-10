@@ -801,6 +801,14 @@ pub async fn doctor(config: &AppConfig, fix: bool) -> ExitCode {
             "<run `agypool doctor --fix` first>".to_string()
         }
     };
+    let quota_url = format!(
+        "http://{}{}",
+        config.http_quota.bind, config.http_quota.path
+    );
+    if !report_t3_settings(&shim, &data_dir_csv, &quota_url) {
+        ok = false;
+    }
+
     println!("\nT3 Code configuration summary:");
     println!("  Binary path          : {binary_path_hint}");
     println!("  ANTIGRAVITY_DATA_DIR : {data_dir_csv}");
@@ -813,6 +821,51 @@ pub async fn doctor(config: &AppConfig, fix: bool) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// Prints `[t3]` lines for T3 Code's settings. Returns `false` when a check fails.
+fn report_t3_settings(shim: &Path, data_dir_csv: &str, quota_url: &str) -> bool {
+    use crate::t3_settings::{Expected, Level, check, settings_path};
+
+    let Some(path) = settings_path().filter(|p| p.is_file()) else {
+        println!("[t3]      INFO: T3 Code settings not found (skipped)");
+        return true;
+    };
+    let settings = match fs::read_to_string(&path)
+        .map_err(|e| e.to_string())
+        .and_then(|raw| serde_json::from_str(&raw).map_err(|e| e.to_string()))
+    {
+        Ok(v) => v,
+        Err(err) => {
+            println!("[t3]      INFO: could not read {}: {err}", path.display());
+            return true;
+        }
+    };
+    let Ok(agypool_exe) = current_exe_canonical() else {
+        return true;
+    };
+    let expected = Expected {
+        agypool_exe: &agypool_exe,
+        shim,
+        data_dir_csv,
+        quota_url,
+    };
+    let mut ok = true;
+    for finding in check(&settings, &expected, |p| {
+        fs::canonicalize(expand_tilde(p)).ok()
+    }) {
+        let tag = match finding.level {
+            Level::Ok => "OK",
+            Level::Info => "INFO",
+            Level::Warn => "WARN",
+            Level::Fail => {
+                ok = false;
+                "FAIL"
+            }
+        };
+        println!("[t3]      {tag}: {}", finding.message);
+    }
+    ok
 }
 
 pub fn service_install(dry_run: bool) -> ExitCode {

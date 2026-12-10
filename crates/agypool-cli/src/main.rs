@@ -1,5 +1,6 @@
 mod acp_proxy;
 mod commands;
+mod t3_settings;
 
 use std::env;
 use std::process::ExitCode;

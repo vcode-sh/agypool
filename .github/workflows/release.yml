@@ -4,25 +4,17 @@ on:
   push:
     tags:
       - 'v*'
-  # Attach a macOS build to an already published release, e.g. after GitHub's
-  # hosted macOS runners were unavailable when the tag was pushed.
-  workflow_dispatch:
-    inputs:
-      tag:
-        description: Existing release tag to attach the macOS build to (e.g. v0.1.0)
-        required: true
 
 permissions:
   contents: read
 
 env:
   CARGO_TERM_COLOR: always
-  TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  TAG: ${{ github.ref_name }}
 
 jobs:
   build:
     name: Build (${{ matrix.target }})
-    if: github.event_name == 'push'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -81,7 +73,6 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: build
-    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -127,56 +118,3 @@ jobs:
           files: |
             dist/agypool-*.tar.gz
             dist/SHA256SUMS.txt
-
-  # macOS is built after publishing, so GitHub's often-saturated hosted macOS
-  # arm64 runners can delay the Mac download but never block the release.
-  # Manual only (workflow_dispatch) while macOS is unsupported: `account add`
-  # is refused there because Antigravity's login overwrites the Keychain login.
-  macos:
-    name: Build and attach (aarch64-apple-darwin)
-    needs: publish
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
-    runs-on: macos-latest
-    timeout-minutes: 30
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      TARGET: aarch64-apple-darwin
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ env.TAG }}
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-aarch64-apple-darwin
-
-      - name: Build and package
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo build --release --locked --bin agypool --target "$TARGET"
-          bin="target/$TARGET/release/agypool"
-          strip "$bin"
-          stage="dist/agypool-${TAG}-${TARGET}"
-          mkdir -p "$stage"
-          cp "$bin" "$stage/agypool"
-          cp LICENSE README.md CHANGELOG.md config.example.toml "$stage/"
-          cp -R docs "$stage/docs"
-          tar -C dist -czf "dist/agypool-${TAG}-${TARGET}.tar.gz" "agypool-${TAG}-${TARGET}"
-
-      - name: Attach to release and update checksums
-        shell: bash
-        run: |
-          set -euo pipefail
-          archive="agypool-${TAG}-${TARGET}.tar.gz"
-          gh release upload "$TAG" "dist/$archive" --clobber
-          gh release download "$TAG" --pattern SHA256SUMS.txt --dir sums --clobber
-          { grep -v " ${archive}\$" sums/SHA256SUMS.txt || true; (cd dist && shasum -a 256 "$archive"); } > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-          gh release upload "$TAG" SHA256SUMS.txt --clobber

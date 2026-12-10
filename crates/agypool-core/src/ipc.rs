@@ -1,0 +1,90 @@
+use serde::{Deserialize, Serialize};
+
+use crate::account::Account;
+use crate::quota::{ModelFamily, QuotaBucket};
+
+/// Request sent from the `agypool` CLI shim to `agypoold` over Unix domain socket (newline-delimited JSON).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum IpcRequest {
+    Ping,
+    /// Select an eligible account for a new ACP session (`session/new` or initial `initialize`).
+    SelectAccount {
+        #[serde(default)]
+        model_family: ModelFamily,
+    },
+    /// Resolve which account owns an existing ACP `session_id` (`session/resume` / `session/load`).
+    ResolveSession {
+        session_id: String,
+    },
+    /// Persist `session_id -> account_id` affinity after `session/new` succeeds.
+    BindSession {
+        session_id: String,
+        account_id: String,
+        #[serde(default)]
+        model_family: ModelFamily,
+    },
+    /// Report a passively observed upstream error (quota exhausted, TOS violation, auth required).
+    ReportError {
+        account_id: String,
+        kind: ReportedErrorKind,
+        message: String,
+    },
+    /// Fetch aggregated `antigravity usage --json` payload across all active accounts.
+    AggregatedUsage,
+    /// Fetch full daemon status (accounts + latest quota snapshots).
+    Status,
+    /// Trigger an immediate quota refresh for one or all accounts.
+    RefreshQuotas {
+        #[serde(default)]
+        account_id: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportedErrorKind {
+    QuotaExhausted,
+    TosViolation,
+    AuthRequired,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccountStatusSnapshot {
+    pub account: Account,
+    pub gemini_home: String,
+    pub usage_home: String,
+    pub token_present: bool,
+    pub buckets: Vec<QuotaBucket>,
+}
+
+/// Response returned from `agypoold` to the `agypool` CLI shim.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum IpcResponse {
+    Pong {
+        version: String,
+    },
+    Selected {
+        account_id: String,
+        gemini_home: String,
+        usage_home: String,
+    },
+    SessionResolved {
+        account_id: Option<String>,
+        gemini_home: Option<String>,
+        usage_home: Option<String>,
+    },
+    Ok,
+    AggregatedUsage {
+        payload: serde_json::Value,
+    },
+    Status {
+        binary_path: Option<String>,
+        tos_pause_until_ms: Option<i64>,
+        accounts: Vec<AccountStatusSnapshot>,
+    },
+    Error {
+        message: String,
+    },
+}

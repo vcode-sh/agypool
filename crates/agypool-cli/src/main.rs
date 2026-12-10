@@ -1,48 +1,157 @@
+mod acp_proxy;
+mod commands;
+
 use std::env;
 use std::process::ExitCode;
 
-use agypool_core::config::PoolConfig;
-use agypool_daemon::DaemonRuntime;
+use agypool_core::config::AppConfig;
+use clap::{Parser, Subcommand};
 
-fn print_usage() {
-    println!(
-        "agypool {} — Native ACP multi-account router for Google Antigravity\n\
-         \n\
-         Usage:\n\
-         \x20 agypool --version          Print version (or delegate to official antigravity)\n\
-         \x20 agypool acp [args...]      Run transparent multi-account ACP stdio multiplexer\n\
-         \x20 agypool usage --json       Print aggregated quota snapshot\n\
-         \x20 agypool daemon             Start the resident pool daemon\n\
-         \x20 agypool account <cmd>      Manage isolated Antigravity accounts\n\
-         \x20 agypool doctor             Verify runtime, isolation, and T3 Code integration\n\
-         \n\
-         Status: repository scaffold (see todo/04-plan.md for Phase 1 implementation).",
-        env!("CARGO_PKG_VERSION"),
-    );
+#[derive(Debug, Parser)]
+#[command(
+    name = "agypool",
+    version,
+    about = "Native ACP multi-account router and quota aggregator for Google Antigravity (agy)"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
 }
 
-fn main() -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
-        None | Some("-h" | "--help" | "help") => {
-            print_usage();
-            ExitCode::SUCCESS
-        }
-        Some("-V" | "--version") => {
-            println!("agypool {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
-        }
-        Some("daemon") => {
-            let runtime = DaemonRuntime::new(PoolConfig::default());
-            println!(
-                "agypool daemon scaffold initialized (default strategy: {:?}). Phase 1 pending.",
-                runtime.config().strategy
-            );
-            ExitCode::SUCCESS
-        }
-        Some(other) => {
-            eprintln!("agypool: command `{other}` is planned for Phase 1 (see todo/04-plan.md).");
-            ExitCode::from(2)
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Start the resident pool daemon (IPC + quota poller + T3 HTTP Quota Source)
+    Daemon,
+    /// Manage isolated Antigravity accounts
+    Account {
+        #[command(subcommand)]
+        action: AccountAction,
+    },
+    /// Print `ANTIGRAVITY_DATA_DIR` for T3 Code Usage (cost/tokens) history
+    T3Env,
+    /// Run diagnostic checks for runtime, isolation, daemon, and T3 Code integration
+    Doctor,
+    /// Print daemon and pool status (accounts, cooldowns, quotas)
+    Status {
+        /// Output raw JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Force an immediate `antigravity usage --json` refresh across accounts
+    Refresh {
+        /// Optional single account ID to refresh
+        account: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AccountAction {
+    /// Add a new isolated Antigravity account and run interactive `antigravity acp --login`
+    Add {
+        /// Account identifier (alphanumeric, '-', '_')
+        id: String,
+        /// Optional human-readable label
+        #[arg(long)]
+        label: Option<String>,
+        /// Optional routing priority (lower = higher priority for fill-first)
+        #[arg(long, default_value_t = 10)]
+        priority: i32,
+        /// Skip launching interactive browser login immediately
+        #[arg(long)]
+        no_login: bool,
+    },
+    /// Import an already signed-in T3 Code Antigravity profile token into agypool
+    ImportT3 {
+        /// Account identifier to create
+        id: String,
+        /// Optional human-readable label
+        #[arg(long)]
+        label: Option<String>,
+        /// Optional explicit path to an antigravity-oauth-token file
+        #[arg(long)]
+        token_path: Option<String>,
+    },
+    /// List configured and discovered accounts
+    List,
+    /// Enable an account in routing rotation
+    Enable { id: String },
+    /// Disable an account without deleting its login or history
+    Disable { id: String },
+    /// Remove an account from SQLite (pass --purge to also delete its directory)
+    Remove {
+        id: String,
+        #[arg(long)]
+        purge: bool,
+    },
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let raw_args: Vec<String> = env::args().skip(1).collect();
+
+    // Fast-path T3 Code / official `antigravity` CLI contract BEFORE clap parsing
+    // so arbitrary flags passed by T3 Code (`acp --stdio --log-file ...`, `usage --json`, `--version`)
+    // work with zero argument-parsing friction.
+    if let Some(first) = raw_args.first().map(String::as_str) {
+        match first {
+            "--version" => return commands::handle_version().await,
+            "acp" => return acp_proxy::run_acp(&raw_args[1..]).await,
+            "usage" => return commands::handle_usage(&raw_args[1..]).await,
+            "login" | "logout" | "models" => {
+                return commands::passthrough_official(&raw_args).await;
+            }
+            _ => {}
         }
     }
+
+    init_logging();
+
+    let cli = Cli::parse();
+    let config = match AppConfig::load_default() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            eprintln!("agypool: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    match cli.command {
+        Command::Daemon => {
+            if let Err(err) = agypool_daemon::run_daemon(config).await {
+                eprintln!("agypool daemon error: {err}");
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
+        }
+        Command::Account { action } => match action {
+            AccountAction::Add {
+                id,
+                label,
+                priority,
+                no_login,
+            } => commands::account_add(&config, &id, label.as_deref(), priority, no_login).await,
+            AccountAction::ImportT3 {
+                id,
+                label,
+                token_path,
+            } => commands::account_import_t3(&config, &id, label.as_deref(), token_path.as_deref()),
+            AccountAction::List => commands::account_list(&config),
+            AccountAction::Enable { id } => commands::account_set_enabled(&config, &id, true),
+            AccountAction::Disable { id } => commands::account_set_enabled(&config, &id, false),
+            AccountAction::Remove { id, purge } => commands::account_remove(&config, &id, purge),
+        },
+        Command::T3Env => commands::print_t3_env(&config),
+        Command::Doctor => commands::doctor(&config).await,
+        Command::Status { json } => commands::status(&config, json).await,
+        Command::Refresh { account } => commands::refresh(&config, account).await,
+    }
+}
+
+fn init_logging() {
+    use tracing_subscriber::EnvFilter;
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init();
 }

@@ -5,7 +5,7 @@
 `agypool` lets ACP-native coding clients — such as **T3 Code**, Zed, and Neovim — seamlessly use multiple Google Antigravity accounts with automatic routing, strict session affinity, live quota polling, and per-account usage limits **without** extracting OAuth tokens, emulating tools over HTTP `/v1/*`, or turning `agy` into a raw model proxy.
 
 > [!NOTE]
-> `agypool` is currently in early scaffolding (`v0.0.1-dev`). See [`todo/`](./todo/) for the verified technical research, architecture, and implementation roadmap.
+> `agypool` Phase 1 MVP (`v0.1.0-dev`) is implemented and tested end-to-end against `antigravity` 1.5.28. See [`todo/`](./todo/) for the verified technical research, architecture, and roadmap.
 
 ## Why ACP-native?
 
@@ -44,12 +44,37 @@ T3 Code (native Antigravity provider, Binary path = agypool)
 ## Project Status & Roadmap
 
 - [x] Research T3 Code (`AntigravityDriver`, `AntigravityUsage`, `UsageLimitSources`), `antigravity` 1.5.28 CLI/ACP contract, and CLIProxyAPI v8 plugin ABI
-- [x] Repository scaffold, open-source governance, and Rust workspace layout
-- [ ] **Phase 1 (MVP)**: `agypoold` daemon, SQLite WAL store, account isolation (`GEMINI_HOME` + `SSH_CONNECTION` + `usage-home`), `agypool` ACP pass-through shim, `usage --json` poller, HTTP Quota Source (`/t3/usage-limits`), and `doctor` diagnostics
-- [ ] **Phase 2 (Hardening & OSS Release)**: `soonest-reset-first` & model-family aware routing, TOS/cooldown circuit breakers, systemd/launchd service templates, cross-platform release binaries
+- [x] Repository scaffold, open-source governance, and Rust workspace layout (Edition 2024)
+- [x] **Phase 1 (MVP)**: `agypoold` daemon, SQLite WAL store, account isolation (`GEMINI_HOME` + `SSH_CONNECTION` + `usage-home`), `agypool` ACP pass-through shim, `usage --json` poller, HTTP Quota Source (`/t3/usage-limits`), `doctor` diagnostics, and real E2E ACP tests
+- [ ] **Phase 2 (Hardening & OSS Release)**: systemd/launchd service templates, Windows IPC support, optional mid-session handoff, and cross-platform release binaries
 - [ ] **Phase 3 (Optional CLIProxyAPI Integration)**: native C ABI (`cdylib`) plugin sharing the `agypoold` account pool
 
 See [`todo/04-plan.md`](./todo/04-plan.md) for the full breakdown.
+
+## Quickstart (T3 Code)
+
+1. Build and install `agypool`:
+   ```bash
+   cargo build --release
+   cp target/release/agypool ~/.local/bin/agypool
+   ```
+2. Add your accounts (each gets an isolated `GEMINI_HOME` + `usage-home` with shared `~/.gemini` skills/MCP symlinks):
+   ```bash
+   # Import an existing signed-in T3 Code Antigravity profile:
+   agypool account import-t3 primary
+
+   # Sign in a second account via the official `antigravity acp --login`:
+   agypool account add secondary
+   ```
+3. Verify the setup:
+   ```bash
+   agypool doctor
+   agypool status
+   ```
+4. Connect T3 Code:
+   - **Settings → Providers → Antigravity → Binary path**: `~/.local/bin/agypool`
+   - **Settings → Providers → Antigravity → Environment variables**: add the `ANTIGRAVITY_DATA_DIR=...` line printed by `agypool t3-env` (so T3 Code's **Usage** tab counts 100% of tokens/costs across all accounts)
+   - **Settings → Providers → Usage providers → Add HTTP source**: `http://127.0.0.1:8318/t3/usage-limits` (displays per-account 5-hour and weekly quota bars in **Usage → Limits**)
 
 ## Configuration
 
@@ -57,7 +82,7 @@ Copy [`config.example.toml`](./config.example.toml) to `~/.config/agypool/config
 
 ## Development
 
-Requires Rust 1.88+ (Edition 2024).
+Requires Rust 1.90+ (Edition 2024; verified on Rust 1.100.1).
 
 ```bash
 cargo check --workspace

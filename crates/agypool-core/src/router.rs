@@ -137,6 +137,7 @@ mod tests {
             priority,
             weight: 1,
             cooldown_until_ms: None,
+            last_error: None,
         }
     }
 

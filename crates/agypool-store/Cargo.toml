@@ -7,7 +7,10 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-agypool-core = { path = "../agypool-core" }
+agypool-core.workspace = true
+chrono.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
 
 [lints]
 workspace = true

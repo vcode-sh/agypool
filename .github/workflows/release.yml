@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            cross: false
+            strip: strip
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-latest
+            cross: true
+            strip: aarch64-linux-gnu-strip
+          - target: aarch64-apple-darwin
+            os: macos-14
+            cross: false
+            strip: strip
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install Linux aarch64 cross-toolchain
+        if: matrix.cross
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+
+      - name: Build stripped release binary
+        shell: bash
+        env:
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          set -euo pipefail
+          cargo build --release --locked --bin agypool --target "${{ matrix.target }}"
+          bin="target/${{ matrix.target }}/release/agypool"
+          "${{ matrix.strip }}" "$bin"
+          tag="${GITHUB_REF_NAME}"
+          stage="dist/agypool-${tag}-${{ matrix.target }}"
+          mkdir -p "$stage"
+          cp "$bin" "$stage/agypool"
+          cp LICENSE README.md config.example.toml "$stage/"
+          tar -C dist -czf "dist/agypool-${tag}-${{ matrix.target }}.tar.gz" "agypool-${tag}-${{ matrix.target }}"
+
+      - name: Upload release archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: agypool-${{ matrix.target }}
+          path: dist/agypool-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release archives
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: agypool-*
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        shell: bash
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          sha256sum agypool-*.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload assets to GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          generate_release_notes: true
+          files: |
+            dist/agypool-*.tar.gz
+            dist/SHA256SUMS.txt

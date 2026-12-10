@@ -2,18 +2,27 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [master]
   pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  check:
-    name: Format, Clippy, and Test
+  lint:
+    name: Format, Clippy & Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -22,5 +31,102 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Run tests
+      - name: Check all targets
+        run: cargo check --workspace --all-targets
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run workspace unit, integration, and end-to-end tests
         run: cargo test --workspace
+
+  security-hygiene:
+    name: Security & Repo Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify .gitignore blocks sensitive files
+        shell: bash
+        run: |
+          set -euo pipefail
+          sensitive_paths=(
+            "config.toml"
+            ".env"
+            "antigravity-oauth-token"
+            "state.sqlite"
+            "sample.cds"
+            "agypoold.sock"
+          )
+          for path in "${sensitive_paths[@]}"; do
+            if ! git check-ignore -q --no-index "$path"; then
+              echo "ERROR: .gitignore does not ignore sensitive pattern: $path" >&2
+              exit 1
+            fi
+          done
+          if git check-ignore -q --no-index "config.example.toml"; then
+            echo "ERROR: config.example.toml must remain tracked (not ignored)" >&2
+            exit 1
+          fi
+          echo "Verified .gitignore blocks all sensitive patterns."
+
+      - name: Verify unsafe_code = forbid and config.example.toml
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import sys
+          import tomllib
+
+          root = pathlib.Path(".")
+
+          ws_toml = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+          unsafe_lint = (
+              ws_toml.get("workspace", {})
+              .get("lints", {})
+              .get("rust", {})
+              .get("unsafe_code")
+          )
+          if unsafe_lint != "forbid":
+              sys.exit(f"ERROR: workspace unsafe_code must be 'forbid', got {unsafe_lint!r}")
+
+          for crate_toml_path in sorted(root.glob("crates/*/Cargo.toml")):
+              crate_toml = tomllib.loads(crate_toml_path.read_text(encoding="utf-8"))
+              if crate_toml.get("lints", {}).get("workspace") is not True:
+                  sys.exit(f"ERROR: {crate_toml_path} must inherit [lints] workspace = true")
+
+          override_re = re.compile(r"#!?\[\s*(allow|warn)\s*\([^)]*unsafe_code")
+          for rs_file in sorted(root.glob("crates/**/*.rs")):
+              text = rs_file.read_text(encoding="utf-8")
+              if override_re.search(text):
+                  sys.exit(f"ERROR: {rs_file} attempts to relax unsafe_code lint")
+
+          example = tomllib.loads((root / "config.example.toml").read_text(encoding="utf-8"))
+          for section in ("runtime", "routing", "polling", "http_quota"):
+              if section not in example or not isinstance(example[section], dict):
+                  sys.exit(f"ERROR: config.example.toml missing [{section}] table")
+          if example["http_quota"].get("bearer_token", ""):
+              sys.exit("ERROR: config.example.toml must not ship a non-empty bearer_token")
+
+          print("Verified unsafe_code = forbid across workspace and clean config.example.toml.")
+          PY
+
+  msrv:
+    name: MSRV (Rust 1.90)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.90
+      - uses: Swatinem/rust-cache@v2
+      - name: Check workspace on declared MSRV
+        run: cargo check --workspace --all-targets

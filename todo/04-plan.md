@@ -73,7 +73,7 @@
 
 - [x] Linux `systemd` user unit generator & installer (`agypool service install`, `~/.config/systemd/user/agypoold.service`)
 - [x] CI workflow (`ubuntu-latest`: fmt, clippy, unit/E2E tests, repo hygiene, MSRV 1.90) & GitHub Release workflow building Linux (`x64`, `arm64`) and macOS Apple Silicon (`arm64`) archives
-- [ ] macOS `launchd` plist template in `agypool service install`
+- [ ] macOS support. Verified on a real Mac (2026-12-10): build and all tests pass, and an account without a login does NOT fall back to the Keychain login (`AGY_ACP_FORCE_FILE_STORAGE=1` is honored at runtime). Blocker: `antigravity acp --login` ignores it on macOS and saves to the shared login Keychain, replacing T3 Code's login, so `account add` is refused on macOS. Needs a safe file-based login path, then a `launchd` plist in `service install`
 - [ ] Windows IPC support (named pipes / loopback transport) and remaining release targets (`macos x64`, `windows x64`)
 - [ ] Optional mid-session failover flag (opt-in transcript handoff to a healthy account when an active session hits 100% mid-turn)
 - [x] Short plain-English docs: README, `docs/t3-code.md`, `docs/troubleshooting.md`, `docs/how-it-works.md`, `docs/other-clients.md`

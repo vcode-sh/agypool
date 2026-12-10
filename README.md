@@ -7,7 +7,7 @@ You have more than one Antigravity account. Your coding app only knows how to us
 Your logins stay on your machine and are only ever used by Google's own, unmodified `antigravity` program. Each account gets its own folder; `agypool` never sends tokens anywhere or calls Google itself. It only decides *which* account gets each chat.
 
 > [!NOTE]
-> Early but working: tested live in T3 Code with two accounts (new chats, resumed chats, Gemini and Claude models, limits and usage). Linux is supported today. macOS builds but hasn't been tested live yet and has no background-service installer.
+> Early but working: tested live in T3 Code with two accounts (new chats, resumed chats, Gemini and Claude models, limits and usage). Linux is supported today. **macOS is not supported yet**: there, Antigravity saves new logins to the shared macOS Keychain, which would replace your existing Antigravity login instead of adding an account.
 
 ## How it works (30 seconds)
 

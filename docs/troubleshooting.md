@@ -53,6 +53,12 @@ Check **Settings → Providers → Antigravity → Environment variables**:
 - `curl http://127.0.0.1:8318/t3/usage-limits` should list every account.
 - Nothing listening? The helper isn't running: `agypool service install` (Linux), or start it with `agypool daemon`.
 
+## macOS: "signing in accounts is not supported on macOS yet"
+
+On macOS, Antigravity's login command saves the login to the shared login Keychain and ignores agypool's request to keep it in the account's own folder. Signing in through agypool would therefore **replace** the login that T3 Code and other Antigravity apps on that Mac use, without creating a separate account. agypool refuses to do that until a safe way exists.
+
+If an older build already did this to you, sign in again from T3 Code (Settings → Providers → Antigravity) with the account it should use.
+
 ## Where are the logs?
 
 ```bash

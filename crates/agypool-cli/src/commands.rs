@@ -150,6 +150,19 @@ pub async fn account_add(
         return ExitCode::FAILURE;
     }
 
+    // On macOS, `antigravity acp --login` ignores `AGY_ACP_FORCE_FILE_STORAGE` and saves the
+    // login to the shared login Keychain, replacing the login of every other Antigravity user on
+    // this Mac (T3 Code included) instead of creating a separate agypool account.
+    if cfg!(target_os = "macos") && !no_login {
+        eprintln!(
+            "agypool: signing in accounts is not supported on macOS yet.\n\
+             Antigravity would save this login to the macOS Keychain and replace the login\n\
+             T3 Code and other Antigravity apps on this Mac use, instead of creating a\n\
+             separate agypool account. See docs/troubleshooting.md."
+        );
+        return ExitCode::FAILURE;
+    }
+
     let store = match SqliteStore::open(&config.state_db_path()) {
         Ok(s) => s,
         Err(err) => {

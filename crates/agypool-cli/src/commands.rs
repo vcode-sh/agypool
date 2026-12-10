@@ -252,6 +252,12 @@ pub fn account_import_t3(
                 eprintln!(
                     "agypool: no signed-in T3 Code Antigravity token found under ~/.t3/userdata/providers/antigravity"
                 );
+                if cfg!(target_os = "macos") {
+                    eprintln!(
+                        "         On macOS, Antigravity keeps T3 Code's login in the Keychain, so there is no file to import."
+                    );
+                }
+                eprintln!("         Sign the account in instead: agypool account add {id}");
                 return ExitCode::FAILURE;
             }
             [single] => single.clone(),

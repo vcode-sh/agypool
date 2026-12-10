@@ -21,7 +21,7 @@ T3 Code (native Antigravity provider, Binary path = agypool)
     agypool (thin Rust CLI shim, ~1–2 ms startup)
         │  ◄── Unix Socket IPC ──► agypoold (daemon)
         │                            • SQLite WAL: sessionId -> accountId
-        │                            • Routing: round-robin / soonest-reset-first / most-remaining / fill-first
+        │                            • Routing: round-robin / weighted-round-robin / soonest-reset-first / most-remaining / fill-first
         │                            • Model-family aware (gemini vs 3p Claude/GPT)
         │                            • Background `agy usage --json` poller & cooldowns
         │                            • HTTP Quota Source (/t3/usage-limits) for T3 Code
@@ -34,7 +34,7 @@ T3 Code (native Antigravity provider, Binary path = agypool)
 - **100% native Antigravity experience in T3 Code**: native file edits, shell, `/plan`, `/goal`, subagents, prompt steering, MCP servers, skills, and multimodal attachments (images, PDFs, audio, video).
 - **Zero token extraction**: authentication, token storage, and upstream requests remain exclusively inside Google's official `antigravity` CLI.
 - **Session affinity**: once `session/new` selects an account, `sessionId -> accountId` is persisted in SQLite WAL so `session/resume` and `session/load` always return to the originating account (preserving prompt caches and cryptographic session state).
-- **Smart multi-account routing**: supports `round-robin` (parallel threads across accounts), `soonest-reset-first`, `most-remaining`, and `fill-first`, aware of Antigravity's separate `gemini` and `3p` (Claude/GPT) quota buckets.
+- **Smart multi-account routing**: supports `round-robin` (parallel threads across accounts), `weighted-round-robin`, `soonest-reset-first`, `most-remaining`, and `fill-first`, aware of Antigravity's separate `gemini` and `3p` (Claude/GPT) quota buckets.
 - **Full Usage & Limits visibility in T3 Code**:
   - Exposes a T3 Code-compatible **HTTP Quota Source** (`GET /t3/usage-limits`) showing every account's 5-hour and weekly bars in **Usage → Limits**.
   - Aggregates `agypool usage --json` for T3 Code's native provider probe.
@@ -45,8 +45,8 @@ T3 Code (native Antigravity provider, Binary path = agypool)
 
 - [x] Research T3 Code (`AntigravityDriver`, `AntigravityUsage`, `UsageLimitSources`), `antigravity` 1.5.28 CLI/ACP contract, and CLIProxyAPI v8 plugin ABI
 - [x] Repository scaffold, open-source governance, and Rust workspace layout (Edition 2024)
-- [x] **Phase 1 (MVP)**: `agypoold` daemon, SQLite WAL store, account isolation (`GEMINI_HOME` + `SSH_CONNECTION` + `usage-home`), `agypool` ACP pass-through shim, `usage --json` poller, HTTP Quota Source (`/t3/usage-limits`), `doctor` diagnostics, and real E2E ACP tests
-- [ ] **Phase 2 (Hardening & OSS Release)**: systemd/launchd service templates, Windows IPC support, optional mid-session handoff, and cross-platform release binaries
+- [x] **Phase 1 (MVP)**: `agypoold` daemon, SQLite WAL store, account isolation (`GEMINI_HOME` + `SSH_CONNECTION` + `usage-home`), zero-copy `agypool` ACP pass-through shim, concurrent `usage --json` poller, HTTP Quota Source (`/t3/usage-limits`), `doctor --fix`, Linux `systemd` service installer, and real E2E ACP tests *(pending live 2-account T3 Code verification)*
+- [ ] **Phase 2 (Hardening & OSS Release)**: macOS `launchd` service template, Windows IPC & remaining release targets (`macos x64`, `windows x64`), optional mid-session handoff, setup/FAQ docs, and `v0.1.0` release
 - [ ] **Phase 3 (Optional CLIProxyAPI Integration)**: native C ABI (`cdylib`) plugin sharing the `agypoold` account pool
 
 See [`todo/04-plan.md`](./todo/04-plan.md) for the full breakdown.

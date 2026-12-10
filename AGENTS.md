@@ -3,6 +3,7 @@
 ## Language Policy
 
 Write everything in English: code, identifiers, comments, CLI output, logs, docs, tests, commit messages, and PR descriptions.
+Keep `CHANGELOG.md` short, light, and human-friendly (ELI5 plain English — explain what changed for users without internal code jargon).
 
 ## Architecture Invariants
 

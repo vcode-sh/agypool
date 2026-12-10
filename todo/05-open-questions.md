@@ -1,21 +1,23 @@
-# Open Questions & Design Decisions to Verify
+# Open Questions & Design Decisions
 
-1. **T3 Code ACP Session Lifecycle Trace (Verify before coding `agypool acp`)**:
-   - Does T3 Code spawn one `antigravity acp` process per active thread, or multiplex multiple sessions over one `antigravity acp` stdio process?
-   - Either way, our session-aware JSON-RPC multiplexer handles both (by routing each `sessionId` to its owning account worker and replaying the client's `initialize` frame once per spawned worker), but tracing live traffic first will confirm exact edge cases around `authenticate`, `session/list`, and server-initiated requests.
+## Resolved
 
-2. **T3 Code `fs.exists(tokenPath)` Gate in `antigravityUsageLimits.ts`**:
-   - For `oauth-personal`, does T3 Code run `<binaryPath> usage --json` even if `<t3-profile>/antigravity-acp/antigravity-oauth-token` does not exist?
-   - Research shows `antigravityUsageLimits.ts` only short-circuits to `SIGN_IN_MESSAGE` when `!hasToken && authMethod !== "oauth-personal"`, so `oauth-personal` should still invoke `agypool usage --json`. Verify empirically on the live T3 Code server.
+1. **[Resolved] T3 Code ACP Session Lifecycle Trace**:
+   - Verified against T3 Code's `AcpSessionRuntime.ts` (`initialize` -> `authenticate` -> `session/new` | `session/resume` | `session/load`).
+   - Implemented a zero-copy JSON-RPC multiplexer (`crates/agypool-cli/src/acp_proxy.rs`) that routes each `sessionId` to its owning account worker, replays the client's `initialize` frame deterministically via a `oneshot` handshake, and evicts idle initial workers once a session binds elsewhere.
 
-3. **Importing Existing T3 Code Antigravity Account**:
-   - Should `agypool account import-t3` support importing an existing signed-in T3 Code Antigravity profile (copying/linking its `antigravity-oauth-token` without requiring a fresh browser login)?
-   - Worth adding in Phase 1 so onboarding existing T3 Code users takes one command.
+2. **[Resolved] Importing Existing T3 Code Antigravity Account**:
+   - Implemented `agypool account import-t3 <id>` in Phase 1 so existing signed-in T3 Code users can onboard in one command without a fresh browser login.
 
-4. **Default Routing Strategy**:
-   - `round-robin` (best for parallel multi-thread velocity across accounts with staggered resets) vs `soonest-reset-first` (best for maximizing quota utilization before windows expire).
-   - Both will be first-class in Phase 1; `round-robin` is currently the default in `config.example.toml`.
+3. **[Resolved] Default Routing Strategy**:
+   - Implemented all 5 first-class strategies (`round-robin`, `weighted-round-robin`, `soonest-reset-first`, `most-remaining`, `fill-first`); `round-robin` is the default in `config.example.toml`.
 
-5. **Mid-Session Quota Exhaustion Handling**:
-   - Phase 1 default: mark account exhausted in daemon immediately so all subsequent new sessions route to healthy accounts, while returning the authentic upstream ACP error on the active turn (zero hidden prompt mutation).
-   - Phase 2 opt-in: evaluate whether an explicit `mid_session_handoff` mode is worth maintaining or better left to T3 Code's native portable handoff.
+## Still Open
+
+4. **[Open] T3 Code `fs.exists(tokenPath)` Gate in `antigravityUsageLimits.ts`**:
+   - Research shows `antigravityUsageLimits.ts` only short-circuits to `SIGN_IN_MESSAGE` when `!hasToken && authMethod !== "oauth-personal"`, so `oauth-personal` should still invoke `agypool usage --json`.
+   - **Action needed**: verify empirically during Phase 1 live testing on a real T3 Code instance with 2 signed-in accounts.
+
+5. **[Open] Mid-Session Quota Exhaustion Handling (Phase 2)**:
+   - Phase 1 default (implemented): mark the account exhausted in the daemon immediately so all subsequent new sessions route to healthy accounts, while returning the authentic upstream ACP error on the active turn (zero hidden prompt mutation).
+   - **Action needed**: decide in Phase 2 whether an opt-in `mid_session_handoff` mode is worth maintaining or better left to T3 Code's native portable handoff.

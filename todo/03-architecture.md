@@ -16,11 +16,11 @@ agypool (shim process, one per T3 Code invocation)
    │
    ├── Unix Domain Socket IPC ──► agypool daemon
    │                                ├── SQLite WAL (sessions, accounts, quotas, cooldowns)
-   │                                ├── Routing Engine (round-robin / soonest-reset-first / most-remaining / fill-first)
+   │                                ├── Routing Engine (round-robin / weighted-round-robin / soonest-reset-first / most-remaining / fill-first)
    │                                ├── Quota Poller (`antigravity usage --json` per account)
    │                                └── HTTP Server (127.0.0.1:8318/t3/usage-limits)
    │
-   └── Spawns unmodified `antigravity acp` (PR_SET_PDEATHSIG on Linux)
+   └── Spawns unmodified `antigravity acp` (`kill_on_drop(true)`)
        with isolated GEMINI_HOME + SSH_CONNECTION + AGY_ACP_FORCE_FILE_STORAGE=1
        + symlinked user ~/.gemini/{AGENTS.md,GEMINI.md,skills,config/*}
 ```
@@ -41,28 +41,20 @@ agypool (shim process, one per T3 Code invocation)
 ## ACP Proxy Protocol Flow (Zero-Mutation Pass-Through)
 
 1. T3 Code launches `agypool acp [args...]`.
-2. **Pre-session buffering (fast path)**:
-   - Before spawning a child `antigravity acp`, `agypool` needs to know whether T3 Code is calling `session/new` or `session/resume` / `session/load`.
-   - Wait: ACP clients send `initialize` (and possibly `authenticate`) *before* `session/new` or `session/resume`!
-   - **Clean solution (zero latency & exact compatibility):**
-     - **Option 1 (Preferred — Lazy bind on `session/new` vs `session/resume`, OR pre-warmed worker pool per account):**
-       - Daemon maintains or shim answers `initialize`? **No** — never fake `initialize`, because T3 Code inspects `agentInfo.version`, `agentCapabilities._meta.antigravity`, and supported models returned by the real `antigravity acp`!
-       - Instead, how does T3 Code spawn ACP processes? Let's verify in Phase 1 step 1 with a 10-line trace of T3 Code's exact ACP startup sequence:
-         - If T3 Code spawns **one `agy acp` process per session** (or passes session resume immediately after `initialize`):
-           - On `initialize`: forward to a healthy default account worker (or pick the routed account upfront for new sessions), **OR** hold `initialize` only if needed? Better: keep a **warm per-account `agy acp` worker** OR inspect `session/resume` / `session/load`!
-           - **Crucial insight**: if `agypool` spawns a worker for Account A during `initialize`, and the very next message is `session/resume(id=X)` where `X` belongs to Account B, **a multiplexer inside `agypool` (or daemon) can transparently route JSON-RPC frames to Account B's `agy acp` worker** (which has already completed `initialize` with the exact same `initialize` params replayed!) and forward the response back to T3 Code on stdout!
-           - That means:
-             - `initialize` succeeds immediately with real `antigravity` capabilities.
-             - `session/new` routes to the account chosen by the routing engine (e.g. `round-robin` / `soonest-reset-first`), spawns/reuses that account's `agy acp`, and records `sessionId -> accountId` in SQLite.
-             - `session/resume` / `session/load` looks up `sessionId -> accountId` in SQLite, ensures that account's `agy acp` worker is initialized (replaying the exact client `initialize` request once), and forwards `session/resume` to the **exact owning account**!
-             - Subsequent `session/prompt`, `session/cancel`, tool permission callbacks, and server notifications route by `sessionId` 1:1 without touching a single byte of payload!
+2. **Zero-copy routing & deterministic `initialize` replay**:
+   - `agypool` never fakes `initialize`, because T3 Code inspects `agentInfo.version`, `agentCapabilities._meta.antigravity`, and supported models returned by the real `antigravity acp`.
+   - Incoming JSON-RPC frames are peeked via `serde_json::value::RawValue` without deserializing or mutating payload bytes:
+     - On `initialize`: forwarded to an initial healthy account worker so T3 Code immediately receives authentic `antigravity` capabilities, while caching the exact `initialize` request.
+     - On `session/new`: daemon selects an account via the configured routing strategy, spawns/reuses that account's `antigravity acp` worker (replaying `initialize` once via a deterministic `oneshot` handshake if newly spawned), evicts an unused initial worker if another account was chosen, and persists `sessionId -> accountId` in SQLite WAL.
+     - On `session/resume` / `session/load`: daemon resolves `sessionId -> accountId` from SQLite WAL, ensures that owning account's worker is initialized, and routes the request strictly to the owning account.
+     - All subsequent `session/prompt`, `session/cancel`, tool permission callbacks, and server notifications pass through 1:1 without touching a single byte of payload.
 3. **Passive Error Observation**:
    - Inspect incoming stderr / JSON-RPC error objects without modifying them:
      - Quota exhaustion / 429 → trigger immediate `usage --json` refresh for that account and update cooldown in daemon.
      - Structured `TOS_VIOLATION` → mark account `disabled`, record appeal URL if present, optionally arm pool-wide `tos_pause_window`.
      - Auth expired / verification challenge → mark account `needs_reauth` so new sessions skip it until resolved.
 4. **Process Lifetime Safety**:
-   - On Linux: set `PR_SET_PDEATHSIG(SIGTERM)` on every spawned `antigravity acp` child so crashes or T3 Code shutdowns never leak orphan runtimes.
+   - Every spawned `antigravity acp` child is configured with `kill_on_drop(true)` and torn down cleanly on stdin EOF while keeping `#![forbid(unsafe_code)]` across the entire workspace.
 
 ---
 
@@ -106,6 +98,7 @@ Eligible accounts for a request targeting model family `F` (`gemini` | `3p` | `u
 
 Selection among eligible accounts:
 - **`round-robin`**: monotonic cursor persisted in daemon, advancing per `session/new` across eligible accounts (ideal for parallel threads & staggered resets).
+- **`weighted-round-robin`**: distributes new sessions proportionally to each account's configured `weight`.
 - **`soonest-reset-first`**: smallest non-null `resets_at` among eligible accounts (burns expiring quota first, inspired by Theo's hub guide; ties broken by round-robin).
 - **`most-remaining`**: highest `min(remaining_5h, remaining_weekly)` for family `F`.
 - **`fill-first`**: lowest `priority` number (highest priority) first until exhausted.

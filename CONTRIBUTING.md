@@ -24,7 +24,7 @@ Thank you for your interest in contributing to `agypool`!
 - [ ] Code is formatted with `cargo fmt --all`
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings` passes with zero warnings
 - [ ] `cargo test --workspace` passes (with unit tests for new routing, quota, or protocol logic)
-- [ ] `CHANGELOG.md` updated under `[Unreleased]` for user-visible changes
+- [ ] `CHANGELOG.md` updated under `[Unreleased]` for user-visible changes (short, light, plain-English ELI5 style — no internal jargon)
 - [ ] Verified `git status` and `git diff` contain no secrets, tokens, emails, or personal machine paths
 
 ## Reporting Issues

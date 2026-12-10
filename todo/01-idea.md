@@ -13,7 +13,7 @@ Developers running multiple Google AI Pro / Ultra subscriptions with Google Anti
 Instead of translating `ACP -> HTTP /v1 -> tool emulation -> ACP`, **`agypool`** operates strictly as a **transparent ACP Multi-Account Router**:
 
 - T3 Code keeps using its **100% native Antigravity provider**, simply pointing `Binary path` to `agypool`.
-- For every **new ACP session** (`session/new`), `agypool` asks its lightweight local daemon (`agypoold`) to choose the best eligible account (`round-robin`, `soonest-reset-first`, `most-remaining`, or `fill-first`, aware of Antigravity's separate `gemini` and `3p` quota pools) and spawns the **unmodified official `antigravity acp` binary** in that account's isolated `GEMINI_HOME`.
+- For every **new ACP session** (`session/new`), `agypool` asks its lightweight local daemon (`agypoold`) to choose the best eligible account (`round-robin`, `weighted-round-robin`, `soonest-reset-first`, `most-remaining`, or `fill-first`, aware of Antigravity's separate `gemini` and `3p` quota pools) and spawns the **unmodified official `antigravity acp` binary** in that account's isolated `GEMINI_HOME`.
 - Once created, `sessionId -> accountId` is persisted in SQLite WAL so every `session/resume` / `session/load` returns to the exact same account — preserving prompt caches, subagent affinity, and cryptographic session state.
 - Every other JSON-RPC frame passes through **1:1 unmodified**.
 - Per-account 5-hour and weekly quota bars appear natively in T3 Code via T3 Code's built-in **HTTP Quota Source** (`GET /t3/usage-limits`), and token/cost history across all accounts flows cleanly into T3 Code's **Usage** tab via `ANTIGRAVITY_DATA_DIR`.

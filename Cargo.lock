@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "agypool-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "agypool-core",
  "agypool-daemon",
@@ -20,7 +20,7 @@ dependencies = [
 
 [[package]]
 name = "agypool-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "dirs",
@@ -33,7 +33,7 @@ dependencies = [
 
 [[package]]
 name = "agypool-daemon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "agypool-core",
  "agypool-store",
@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "agypool-store"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "agypool-core",
  "chrono",

@@ -130,10 +130,12 @@ jobs:
 
   # macOS is built after publishing, so GitHub's often-saturated hosted macOS
   # arm64 runners can delay the Mac download but never block the release.
+  # Manual only (workflow_dispatch) while macOS is unsupported: `account add`
+  # is refused there because Antigravity's login overwrites the Keychain login.
   macos:
     name: Build and attach (aarch64-apple-darwin)
     needs: publish
-    if: ${{ !cancelled() && (needs.publish.result == 'success' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
     runs-on: macos-latest
     timeout-minutes: 30
     permissions:

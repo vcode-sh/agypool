@@ -30,9 +30,9 @@ More detail: [How it works](./docs/how-it-works.md).
 
 ```bash
 # Linux x64 (use aarch64-unknown-linux-gnu for ARM)
-tar -xzf agypool-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+tar -xzf agypool-v0.1.1-x86_64-unknown-linux-gnu.tar.gz
 mkdir -p ~/.local/bin
-cp agypool-v0.1.0-x86_64-unknown-linux-gnu/agypool ~/.local/bin/
+cp agypool-v0.1.1-x86_64-unknown-linux-gnu/agypool ~/.local/bin/
 ```
 
 On macOS, or to build it yourself, use [Rust](https://rustup.rs) 1.90+: `cargo build --release && cp target/release/agypool ~/.local/bin/`. A ready-made Mac download is coming once it's tested on a real Mac.

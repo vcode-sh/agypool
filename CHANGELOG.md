@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-10
+
 ### Added
 
 - **`doctor` checks your T3 Code settings**: it flags a Binary path T3 Code won't accept, a missing, duplicated or outdated `ANTIGRAVITY_DATA_DIR` (T3 Code silently uses only the last one), and a missing limits source. It only reads T3 Code's settings, never changes them.
@@ -31,5 +33,6 @@ First release. Tested live in T3 Code with two Google accounts.
 - **Short guides**: T3 Code setup, troubleshooting, how it works, and other ACP apps, in `docs/`.
 - **Downloads**: ready-to-run builds for Linux (x64, arm64). A macOS build will be added after it's tested on a real Mac; until then, build from source.
 
-[Unreleased]: https://github.com/vcode-sh/agypool/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/vcode-sh/agypool/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/vcode-sh/agypool/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/vcode-sh/agypool/releases/tag/v0.1.0

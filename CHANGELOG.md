@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Added
 
 - **`doctor` checks your T3 Code settings**: it flags a Binary path T3 Code won't accept, a missing, duplicated or outdated `ANTIGRAVITY_DATA_DIR` (T3 Code silently uses only the last one), and a missing limits source. It only reads T3 Code's settings, never changes them.
+- **Works in Zed**: tested with Zed's custom agent servers. The setup is in `docs/other-clients.md`.
 
 ## [0.1.0] - 2026-12-10
 

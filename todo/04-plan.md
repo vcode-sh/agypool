@@ -77,7 +77,8 @@
 - [ ] Windows IPC support (named pipes / loopback transport) and remaining release targets (`macos x64`, `windows x64`)
 - [ ] Optional mid-session failover flag (opt-in transcript handoff to a healthy account when an active session hits 100% mid-turn)
 - [x] Short plain-English docs: README, `docs/t3-code.md`, `docs/troubleshooting.md`, `docs/how-it-works.md`, `docs/other-clients.md`
-- [ ] Verify Zed and Neovim setups live and drop the "untested" notes in `docs/other-clients.md`
+- [x] Verify Zed live (Zed 1.31, custom agent server: new chat routed to an account, prompt answered)
+- [ ] Verify Neovim live and drop its "untested" note in `docs/other-clients.md`
 - [ ] Cut initial `v0.1.0` tagged release after live T3 Code verification (prepared: version, CHANGELOG, release notes from CHANGELOG, `docs/` in archives)
 
 ---

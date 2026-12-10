@@ -1,7 +1,7 @@
 # Other ACP apps (Zed, Neovim, …)
 
 > [!NOTE]
-> Only T3 Code has been tested so far. Other apps should work the same way. Please open an issue with what you find.
+> Tested: T3 Code and Zed. Other apps should work the same way; please open an issue with what you find.
 
 Any app that can run an ACP agent as a command can use agypool. Replace
 
@@ -17,20 +17,26 @@ with
 
 agypool starts its background helper on its own if it isn't running. Only T3 Code needs the special `antigravity`-named path; other apps can call `agypool` directly.
 
-## Zed (untested)
+## Zed
 
-In Zed's `settings.json`, add a custom agent server:
+Tested with Zed 1.31. In Zed's `settings.json` (`~/.config/zed/settings.json`), add a custom agent server:
 
 ```json
 {
   "agent_servers": {
     "Antigravity (agypool)": {
+      "type": "custom",
       "command": "/home/<you>/.local/bin/agypool",
-      "args": ["acp"]
+      "args": ["acp"],
+      "env": {}
     }
   }
 }
 ```
+
+Then open the **Agent Panel**, click **+ / New Thread**, and pick **Antigravity (agypool)** under **External Agents**. It doesn't appear in the model list. If you don't see the Agent Panel at all, check that `"disable_ai"` isn't `true`.
+
+Zed doesn't show per-account limit bars; use `agypool status`. `agypool sessions` shows which account each Zed chat used.
 
 ## Neovim (untested)
 

@@ -14,6 +14,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Live quota bars & unified usage in T3 Code**: a background daemon checks your accounts' limits and exposes them to T3 Code (`GET /t3/usage-limits` and `agypool usage --json`), while `agypool t3-env` connects every account's history into T3 Code's Usage tab.
 - **Simple management commands**: add or import accounts (`account add`, `account import-t3`), check and auto-fix setup (`doctor --fix`), inspect live status (`status`, `refresh`), reload settings without dropping chats (`reload`), clear cooldowns/pauses (`account clear-cooldown`, `clear-tos-pause`), and install a Linux background service (`service install`).
 
+- **Short setup guides**: a plain-English README plus guides for T3 Code setup, troubleshooting, how agypool works, and other ACP apps (in `docs/`).
+
 ### Improved
 
 - **Fast, lightweight pass-through**: forwards ACP messages without rewriting or re-parsing payloads, caches the `antigravity` version check (~2 ms), and polls multiple accounts' quotas in parallel.

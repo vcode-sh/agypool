@@ -29,15 +29,13 @@ More detail: [How it works](./docs/how-it-works.md).
 **1. Install.** Download the archive for your system from [Releases](https://github.com/vcode-sh/agypool/releases/latest) and put `agypool` on your `PATH`:
 
 ```bash
-# Linux x64 (use aarch64-unknown-linux-gnu for ARM, aarch64-apple-darwin for Apple Silicon)
+# Linux x64 (use aarch64-unknown-linux-gnu for ARM)
 tar -xzf agypool-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
 mkdir -p ~/.local/bin
 cp agypool-v0.1.0-x86_64-unknown-linux-gnu/agypool ~/.local/bin/
 ```
 
-On a Mac, the download isn't signed yet. Allow it once with `xattr -d com.apple.quarantine ~/.local/bin/agypool`.
-
-Or build it yourself with [Rust](https://rustup.rs) 1.90+: `cargo build --release && cp target/release/agypool ~/.local/bin/`.
+On macOS, or to build it yourself, use [Rust](https://rustup.rs) 1.90+: `cargo build --release && cp target/release/agypool ~/.local/bin/`. A ready-made Mac download is coming once it's tested on a real Mac.
 
 **2. Add accounts and start the helper:**
 

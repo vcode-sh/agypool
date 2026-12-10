@@ -25,7 +25,7 @@ First release. Tested live in T3 Code with two Google accounts.
 - **See what each chat used**: `agypool sessions` lists recent chats with their account, model and reasoning level.
 - **Easy setup and repair**: `account add` / `account import-t3` to add accounts, `doctor --fix` to check and fix the setup (including the `antigravity` shortcut T3 Code needs), `status`, `refresh`, `reload`, and `service install` for a Linux background service.
 - **Short guides**: T3 Code setup, troubleshooting, how it works, and other ACP apps, in `docs/`.
-- **Downloads**: ready-to-run builds for Linux (x64, arm64) and Apple Silicon Macs.
+- **Downloads**: ready-to-run builds for Linux (x64, arm64). A macOS build will be added after it's tested on a real Mac; until then, build from source.
 
 [Unreleased]: https://github.com/vcode-sh/agypool/compare/v0.1.0...HEAD
 [0.1.0]: https://github.com/vcode-sh/agypool/releases/tag/v0.1.0

@@ -155,10 +155,7 @@ impl AppConfig {
         {
             return expand_tilde(&explicit);
         }
-        dirs::config_dir()
-            .unwrap_or_else(|| expand_tilde("~/.config"))
-            .join("agypool")
-            .join("config.toml")
+        crate::paths::config_dir().join("config.toml")
     }
 
     pub fn load_from_path(path: &Path) -> Result<Self, ConfigError> {
@@ -200,12 +197,12 @@ impl AppConfig {
 pub fn expand_tilde(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
     if trimmed == "~" {
-        return dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        return crate::paths::user_home().unwrap_or_else(|| PathBuf::from("."));
     }
     if let Some(rest) = trimmed
         .strip_prefix("~/")
         .or_else(|| trimmed.strip_prefix("~\\"))
-        && let Some(home) = dirs::home_dir()
+        && let Some(home) = crate::paths::user_home()
     {
         return home.join(rest);
     }

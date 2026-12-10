@@ -273,7 +273,7 @@ pub fn discover_and_sync_accounts(
 /// Discovers existing signed-in T3 Code Antigravity token files under `~/.t3/userdata/providers/antigravity`.
 #[must_use]
 pub fn discover_t3_antigravity_tokens() -> Vec<PathBuf> {
-    let Some(home) = dirs::home_dir() else {
+    let Some(home) = agypool_core::paths::user_home() else {
         return Vec::new();
     };
     let root = home
@@ -301,7 +301,7 @@ pub fn discover_t3_antigravity_tokens() -> Vec<PathBuf> {
 fn link_shared_user_gemini_config(gemini_home: &Path) {
     #[cfg(unix)]
     {
-        let Some(home) = dirs::home_dir() else {
+        let Some(home) = agypool_core::paths::user_home() else {
             return;
         };
         let user_gemini = home.join(".gemini");

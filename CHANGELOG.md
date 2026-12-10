@@ -23,5 +23,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Fixed
 
 - **True per-account login & session isolation**: `agypool account add` and `agypool acp` now pass each account's own `--gemini-dir` and `--app-data-dir` to `antigravity`, preventing logins from landing in `~/.gemini` and preventing T3 Code's single-profile flags from leaking across pooled accounts.
+- **T3 Code now accepts `agypool`**: T3 Code only runs a custom Antigravity binary named `agy` or `antigravity`, so it rejected `agypool` as "not the agy CLI". `agypool doctor --fix` and `agypool service install` now create an `antigravity` shortcut at `~/.local/share/agypool/bin/antigravity`; paste that path into T3 Code.
+- **No more surprise Antigravity IDE windows**: T3 Code checks usage with its own private `HOME`. `agypool` used to follow that fake `HOME`, lose track of its daemon, and launch whatever `antigravity` was on `PATH` — on many machines that is the Antigravity desktop IDE, which then opened a Google sign-in that could never finish (`localhost:<port>` refused). `agypool` now always uses your real home folder (override with `AGYPOOL_HOME`) and never treats the desktop IDE as the Antigravity CLI.
 - **Clearer account errors in `agypool status`**: when an account fails quota polling (for example, Google asks to verify the account in a browser), `agypool` automatically marks it `needs_reauth`, skips it for new chats, and shows the exact message/link in `agypool status`.
 

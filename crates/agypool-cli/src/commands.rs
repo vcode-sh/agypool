@@ -742,12 +742,28 @@ pub async fn doctor(config: &AppConfig, fix: bool) -> ExitCode {
         }
     }
 
-    let current_bin = std::env::current_exe().map_or_else(
-        |_| "agypool".to_string(),
-        |p| p.to_string_lossy().into_owned(),
-    );
+    let shim = t3_shim_path();
+    let shim_state = if fix {
+        ensure_t3_shim_for_current_exe(&shim)
+    } else {
+        inspect_t3_shim(&shim)
+    };
+    let binary_path_hint = match shim_state {
+        Ok(state) => {
+            println!("[t3-shim] OK: {} ({state})", shim.display());
+            shim.to_string_lossy().into_owned()
+        }
+        Err(err) => {
+            println!("[t3-shim] FAIL: {err}");
+            println!(
+                "          T3 Code only accepts a binary named `agy` or `antigravity`; run `agypool doctor --fix` to create it."
+            );
+            ok = false;
+            "<run `agypool doctor --fix` first>".to_string()
+        }
+    };
     println!("\nT3 Code configuration summary:");
-    println!("  Binary path          : {current_bin}");
+    println!("  Binary path          : {binary_path_hint}");
     println!("  ANTIGRAVITY_DATA_DIR : {data_dir_csv}");
     println!(
         "  HTTP Quota Source URL: http://{}{}",
@@ -773,6 +789,15 @@ pub fn service_install(dry_run: bool) -> ExitCode {
     if dry_run {
         print!("{unit_contents}");
         return ExitCode::SUCCESS;
+    }
+
+    let shim = t3_shim_path();
+    match ensure_t3_shim(&exe_path, &shim) {
+        Ok(state) => println!(
+            "T3 Code binary path: {} ({state}; set this in Settings → Providers → Antigravity)",
+            shim.display()
+        ),
+        Err(err) => eprintln!("agypool service install: warning: {err}"),
     }
 
     let unit_path = systemd_user_unit_path();
@@ -842,6 +867,82 @@ fn format_quota_freshness(checked_at_ms: Option<i64>, now_ms: i64) -> String {
     }
 }
 
+/// T3 Code rejects a custom Antigravity executable unless its file name (or its realpath's file
+/// name) is `agy` or `antigravity`. `agypool` therefore exposes itself to T3 Code through a
+/// symlink named `antigravity` in a directory that is deliberately *not* on `PATH`, so it never
+/// shadows the official binary.
+#[must_use]
+fn t3_shim_path() -> PathBuf {
+    let name = if cfg!(windows) {
+        "antigravity.exe"
+    } else {
+        "antigravity"
+    };
+    agypool_core::paths::data_dir().join("bin").join(name)
+}
+
+fn current_exe_canonical() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("failed to locate agypool: {e}"))?;
+    Ok(fs::canonicalize(&exe).unwrap_or(exe))
+}
+
+fn ensure_t3_shim_for_current_exe(shim: &Path) -> Result<&'static str, String> {
+    ensure_t3_shim(&current_exe_canonical()?, shim)
+}
+
+/// Read-only check used by `agypool doctor` without `--fix`.
+fn inspect_t3_shim(shim: &Path) -> Result<&'static str, String> {
+    let target = current_exe_canonical()?;
+    match fs::read_link(shim) {
+        Ok(existing) if existing == target => Ok("up to date"),
+        Ok(existing) => Err(format!(
+            "{} points to {} instead of {}",
+            shim.display(),
+            existing.display(),
+            target.display()
+        )),
+        Err(_) => Err(format!("{} is missing", shim.display())),
+    }
+}
+
+/// Creates or repairs the `antigravity`-named symlink to `target`. Never overwrites a regular file.
+#[cfg(unix)]
+fn ensure_t3_shim(target: &Path, shim: &Path) -> Result<&'static str, String> {
+    match fs::symlink_metadata(shim) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if fs::read_link(shim).is_ok_and(|existing| existing == target) {
+                return Ok("up to date");
+            }
+            fs::remove_file(shim)
+                .map_err(|e| format!("failed to replace {}: {e}", shim.display()))?;
+            std::os::unix::fs::symlink(target, shim)
+                .map_err(|e| format!("failed to create {}: {e}", shim.display()))?;
+            Ok("updated")
+        }
+        Ok(_) => Err(format!(
+            "{} exists and is not a symlink; refusing to overwrite it",
+            shim.display()
+        )),
+        Err(_) => {
+            if let Some(parent) = shim.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+            }
+            std::os::unix::fs::symlink(target, shim)
+                .map_err(|e| format!("failed to create {}: {e}", shim.display()))?;
+            Ok("created")
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn ensure_t3_shim(_target: &Path, shim: &Path) -> Result<&'static str, String> {
+    Err(format!(
+        "creating {} is not supported on this platform yet; copy agypool there manually",
+        shim.display()
+    ))
+}
+
 #[must_use]
 fn systemd_user_unit_path() -> PathBuf {
     dirs::config_dir()
@@ -908,5 +1009,37 @@ mod tests {
         assert!(unit.contains("Restart=on-failure"));
         assert!(unit.contains("WantedBy=default.target"));
         assert!(!unit.contains("sudo"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn t3_shim_is_named_antigravity_and_never_overwrites_regular_files() {
+        use super::{ensure_t3_shim, t3_shim_path};
+
+        assert_eq!(
+            t3_shim_path().file_name().and_then(|n| n.to_str()),
+            Some("antigravity")
+        );
+
+        let dir = std::env::temp_dir().join(format!("agypool-shim-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let target_a = dir.join("agypool-a");
+        let target_b = dir.join("agypool-b");
+        let shim = dir.join("bin").join("antigravity");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&target_a, b"a").unwrap();
+        std::fs::write(&target_b, b"b").unwrap();
+
+        assert_eq!(ensure_t3_shim(&target_a, &shim), Ok("created"));
+        assert_eq!(ensure_t3_shim(&target_a, &shim), Ok("up to date"));
+        assert_eq!(ensure_t3_shim(&target_b, &shim), Ok("updated"));
+        assert_eq!(std::fs::read_link(&shim).unwrap(), target_b);
+
+        std::fs::remove_file(&shim).unwrap();
+        std::fs::write(&shim, b"official").unwrap();
+        assert!(ensure_t3_shim(&target_a, &shim).is_err());
+        assert_eq!(std::fs::read(&shim).unwrap(), b"official");
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

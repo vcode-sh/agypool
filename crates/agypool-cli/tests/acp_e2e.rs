@@ -237,8 +237,10 @@ weight = 1
         let daemon = StdCommand::new(AGYPOOL_BIN)
             .arg("daemon")
             .env("AGYPOOL_CONFIG", &config_path)
+            .env("AGYPOOL_HOME", &home)
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_DATA_HOME", home.join(".local").join("share"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -323,8 +325,10 @@ weight = 1
     fn agypool_command(&self) -> Command {
         let mut cmd = Command::new(AGYPOOL_BIN);
         cmd.env("AGYPOOL_CONFIG", &self.config_path)
+            .env("AGYPOOL_HOME", &self.home)
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", self.home.join(".config"))
+            .env("XDG_DATA_HOME", self.home.join(".local").join("share"))
             .kill_on_drop(true);
         cmd
     }
@@ -659,6 +663,40 @@ async fn assert_cross_process_resume_and_large_stream(
     client.close().await;
 }
 
+/// T3 Code runs `<binary> usage --json` with `HOME` (and no `AGYPOOL_CONFIG`) pointing at its own
+/// private `usage-home`. `agypool` must still find its real config and daemon instead of starting a
+/// second daemon there or falling back to `antigravity` with the client's `HOME`.
+async fn assert_usage_ignores_client_home_override(harness: &TestHarness) {
+    let real_config = harness.home.join(".config/agypool/config.toml");
+    fs::create_dir_all(real_config.parent().unwrap()).expect("create config dir");
+    fs::copy(&harness.config_path, &real_config).expect("copy config to AGYPOOL_HOME");
+
+    let decoy = harness.root.join("client-usage-home");
+    fs::create_dir_all(&decoy).expect("create decoy HOME");
+    let out = Command::new(AGYPOOL_BIN)
+        .args(["usage", "--json"])
+        .env_remove("AGYPOOL_CONFIG")
+        .env("AGYPOOL_HOME", &harness.home)
+        .env("HOME", &decoy)
+        .env("XDG_CONFIG_HOME", decoy.join(".config"))
+        .env("XDG_DATA_HOME", decoy.join(".local/share"))
+        .kill_on_drop(true)
+        .output()
+        .await
+        .expect("run agypool usage --json with overridden HOME");
+    assert!(
+        out.status.success(),
+        "agypool usage --json with client HOME failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    parse_antigravity_usage_json(&String::from_utf8_lossy(&out.stdout))
+        .expect("usage --json under client HOME must come from the real daemon");
+    assert!(
+        !decoy.join(".local/share/agypool").exists(),
+        "agypool must not create state inside the client's HOME"
+    );
+}
+
 async fn assert_aggregated_usage(harness: &TestHarness) {
     let usage_out = harness
         .agypool_command()
@@ -891,6 +929,13 @@ async fn assert_service_install_and_doctor(harness: &TestHarness) {
     );
     let doctor_stdout = String::from_utf8_lossy(&doctor_out.stdout);
     assert!(doctor_stdout.contains("Binary path"));
+    assert!(doctor_stdout.contains("[t3-shim] OK"));
+    assert!(
+        harness
+            .home
+            .join(".local/share/agypool/bin/antigravity")
+            .is_symlink()
+    );
     assert!(doctor_stdout.contains("ANTIGRAVITY_DATA_DIR"));
     assert!(doctor_stdout.contains("HTTP Quota Source URL"));
 }
@@ -912,6 +957,7 @@ async fn end_to_end_acp_multiplexing_resume_usage_and_http_quota() {
 
     // 4. `agypool usage --json` returns aggregated best remaining quota across acc1 and acc2.
     assert_aggregated_usage(&harness).await;
+    assert_usage_ignores_client_home_override(&harness).await;
 
     // 5. HTTP `GET /t3/usage-limits` returns T3 Code native schema (`version: 1`) with both accounts.
     assert_http_quota(&harness).await;

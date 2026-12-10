@@ -14,7 +14,7 @@ Existing multi-account wrappers translate Antigravity (`agy`) into an OpenAI/Ant
 `agypool` stays strictly at the **ACP protocol boundary**:
 
 ```text
-T3 Code (native Antigravity provider, Binary path = agypool)
+T3 Code (native Antigravity provider, Binary path = agypool's `antigravity` shim)
         │
         │  100% native ACP (JSON-RPC stdio) + `usage --json`
         ▼
@@ -74,7 +74,7 @@ See [`todo/04-plan.md`](./todo/04-plan.md) for the full breakdown.
    ```
    Operational CLI helpers: `agypool reload` (live config reload without restart), `agypool account clear-cooldown <id>`, `agypool clear-tos-pause`, `agypool refresh`.
 4. Connect T3 Code:
-   - **Settings → Providers → Antigravity → Binary path**: `~/.local/bin/agypool`
+   - **Settings → Providers → Antigravity → Binary path**: `~/.local/share/agypool/bin/antigravity` — the shim `agypool doctor --fix` creates. T3 Code only accepts a binary named `agy` or `antigravity`, so pointing it at `~/.local/bin/agypool` fails with *"The custom Antigravity executable is missing or not executable, or it is not the agy CLI."*
    - **Settings → Providers → Antigravity → Environment variables**: add the `ANTIGRAVITY_DATA_DIR=...` line printed by `agypool t3-env` (so T3 Code's **Usage** tab counts 100% of tokens/costs across all accounts)
    - **Settings → Providers → Usage providers → Add HTTP source**: `http://127.0.0.1:8318/t3/usage-limits` (displays per-account 5-hour and weekly quota bars in **Usage → Limits**)
 

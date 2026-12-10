@@ -27,12 +27,11 @@ pub fn resolve_antigravity_binary(configured_path: &str) -> Option<PathBuf> {
         if !candidate.is_file() {
             return false;
         }
-        if let (Some(self_exe), Ok(cand_canon)) = (&self_canonical, fs::canonicalize(candidate))
-            && &cand_canon == self_exe
-        {
+        let canonical = fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
+        if self_canonical.as_ref() == Some(&canonical) {
             return false;
         }
-        true
+        !is_desktop_ide_launcher(&canonical)
     };
 
     if !configured_path.trim().is_empty() {
@@ -67,10 +66,28 @@ pub fn resolve_antigravity_binary(configured_path: &str) -> Option<PathBuf> {
     None
 }
 
+/// The Antigravity desktop IDE ships its own `antigravity` launcher (e.g. `/usr/local/bin/antigravity`
+/// -> `/opt/antigravity/antigravity`). It is an Electron app, not the ACP CLI: running it as
+/// `antigravity usage --json` opens the IDE and its Google sign-in window instead.
+#[must_use]
+pub fn is_desktop_ide_launcher(canonical: &Path) -> bool {
+    if canonical
+        .components()
+        .any(|c| c.as_os_str().to_string_lossy().ends_with(".app"))
+    {
+        return true;
+    }
+    canonical.parent().is_some_and(|dir| {
+        dir.join("chrome-sandbox").exists()
+            || dir.join("resources").join("app.asar").exists()
+            || dir.join("LICENSE.electron.txt").exists()
+    })
+}
+
 /// Resolves T3 Code's auto-updated managed `antigravity` binary from `active.json`.
 #[must_use]
 pub fn resolve_t3_managed_antigravity() -> Option<PathBuf> {
-    let home = dirs::home_dir()?;
+    let home = crate::paths::user_home()?;
     let platform = match std::env::consts::OS {
         "macos" => "darwin",
         "windows" => "win32",
@@ -121,4 +138,30 @@ pub fn resolve_linux_ca_bundle() -> Option<PathBuf> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_desktop_ide_launcher;
+
+    #[test]
+    fn detects_electron_desktop_ide_launchers() {
+        let dir = std::env::temp_dir().join(format!("agypool-ide-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ide = dir.join("opt-antigravity");
+        let cli = dir.join("cli");
+        std::fs::create_dir_all(&ide).unwrap();
+        std::fs::create_dir_all(&cli).unwrap();
+        std::fs::write(ide.join("antigravity"), b"").unwrap();
+        std::fs::write(ide.join("chrome-sandbox"), b"").unwrap();
+        std::fs::write(cli.join("antigravity"), b"").unwrap();
+
+        assert!(is_desktop_ide_launcher(&ide.join("antigravity")));
+        assert!(!is_desktop_ide_launcher(&cli.join("antigravity")));
+        assert!(is_desktop_ide_launcher(std::path::Path::new(
+            "/Applications/Antigravity.app/Contents/Resources/app/bin/antigravity"
+        )));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
